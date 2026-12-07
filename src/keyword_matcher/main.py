@@ -25,6 +25,7 @@ detections either way.
 """
 
 import datetime
+import json
 import os
 from typing import Optional
 import uuid
@@ -54,6 +55,11 @@ CHANNEL_CORPUS_TABLE = os.environ.get(
 )
 KEYWORD_TABLE = os.environ.get('VET_KEYWORD_TABLE', 'exclusion_keywords')
 DETECTION_TABLE = os.environ.get('VET_DETECTION_TABLE', 'detection')
+
+# Both types when unset, so the Ads deployment is unchanged.
+_DEFAULT_ENTITY_TYPES = (sql.ENTITY_VIDEO, sql.ENTITY_CHANNEL)
+SKIP_ENTITY_DISABLED = 'entity_type_disabled'
+SKIP_SOURCE_EMPTY = 'source_empty'
 
 # Hand-maintained. Bump this whenever pattern construction changes, so that
 # rows written by different rules can be told apart after the fact.
@@ -171,6 +177,92 @@ def _keyword_parameters(
           'admission_pattern', 'STRING', pattern_set.admission_pattern
       ),
   ]
+
+
+def enabled_entity_types() -> tuple[str, ...]:
+  """Entity types this run should match, from ``VET_KEYWORD_ENTITY_TYPES``.
+
+  Accepts a comma-separated list or a JSON list. Unset means video and
+  channel. Unknown names are rejected.
+
+  Returns:
+      The enabled types, in video-then-channel order.
+  """
+  raw = os.environ.get('VET_KEYWORD_ENTITY_TYPES', '').strip()
+  if not raw:
+    return _DEFAULT_ENTITY_TYPES
+  if raw.startswith('['):
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list):
+      raise ValueError('VET_KEYWORD_ENTITY_TYPES JSON value must be a list.')
+    names = [str(item) for item in parsed]
+  else:
+    names = raw.split(',')
+  chosen = []
+  for name in names:
+    cleaned = name.strip().lower()
+    if not cleaned:
+      continue
+    if cleaned not in _DEFAULT_ENTITY_TYPES:
+      raise ValueError(f'Unknown keyword entity type: {cleaned}')
+    if cleaned not in chosen:
+      chosen.append(cleaned)
+  if not chosen:
+    raise ValueError('VET_KEYWORD_ENTITY_TYPES did not name an entity type.')
+  return tuple(
+      entity_type
+      for entity_type in _DEFAULT_ENTITY_TYPES
+      if entity_type in chosen
+  )
+
+
+def _eligible_row_count(client: bigquery.Client, entity_type: str) -> int:
+  """Counts corpus rows with a non-empty id. An empty corpus is not a failure."""
+  config = sql.ENTITY_CONFIGS[entity_type]
+  table_name = (
+      VIDEO_CORPUS_TABLE
+      if entity_type == sql.ENTITY_VIDEO
+      else CHANNEL_CORPUS_TABLE
+  )
+  table = sql.qualified_table(GOOGLE_CLOUD_PROJECT, BQ_DATASET, table_name)
+  id_column = config.id_column
+  statement = f"""
+    SELECT COUNT(*) AS eligible_rows
+    FROM (
+      SELECT {id_column}
+      FROM {table}
+      WHERE {id_column} IS NOT NULL AND TRIM({id_column}) != ''
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY {id_column} ORDER BY datetime_updated DESC
+      ) = 1
+    )
+  """
+  rows = list(client.query(statement).result())
+  if not rows:
+    return 0
+  return int(rows[0]['eligible_rows'] or 0)
+
+
+def _skipped_summary(entity_type: str, reason: str) -> dict[str, object]:
+  """A result that did not run the breaker and must not fail the HTTP call."""
+  return {
+      'entity_type': entity_type,
+      'committed': False,
+      'skipped': True,
+      'abort_reason': reason,
+      'seeding_run': False,
+      'warnings': [],
+      'metrics': {
+          'keyword_count': 0,
+          'previous_keyword_count': 0,
+          'shared_keyword_count': 0,
+          'keyword_retention_ratio': 0.0,
+          'staging_rows': 0,
+          'previous_shared_rows': 0,
+          'staging_shared_rows': 0,
+          'yield_retention_ratio': 0.0,
+      },
+  }
 
 
 def _counts_by_label(client: bigquery.Client, statement: str) -> dict[str, int]:
@@ -402,7 +494,7 @@ def run(
       },
   )
 
-  entity_types = (sql.ENTITY_VIDEO, sql.ENTITY_CHANNEL)
+  enabled = set(enabled_entity_types())
 
   # Refuse before touching BigQuery. This has to happen here rather than inside
   # the per-entity path: an empty keyword set cannot be expressed as a query
@@ -423,11 +515,42 @@ def run(
         records_out=0,
         metadata={'reason': decision.reason},
     )
-    results = [
-        _summarise(entity_type, decision) for entity_type in entity_types
-    ]
-  else:
-    results = [
+
+  results = []
+  for entity_type in _DEFAULT_ENTITY_TYPES:
+    if entity_type not in enabled:
+      telemetry.log_step(
+          step='SKIP_ENTITY',
+          status='SKIPPED',
+          metadata={
+              'entity_type': entity_type,
+              'reason': SKIP_ENTITY_DISABLED,
+          },
+      )
+      results.append(_skipped_summary(entity_type, SKIP_ENTITY_DISABLED))
+      continue
+    if not pattern_set.patterns:
+      results.append(_summarise(entity_type, decision))
+      continue
+    if _eligible_row_count(client, entity_type) == 0:
+      # Do not call the breaker. Skipping does not merge, so previous
+      # detections for this type stay. A non-empty corpus that matches
+      # nothing is still a breaker refusal inside _process_entity_type.
+      logger.info(
+          'Skipping %s keyword match; source table has no eligible rows.',
+          entity_type,
+      )
+      telemetry.log_step(
+          step='SKIP_ENTITY',
+          status='SKIPPED',
+          metadata={
+              'entity_type': entity_type,
+              'reason': SKIP_SOURCE_EMPTY,
+          },
+      )
+      results.append(_skipped_summary(entity_type, SKIP_SOURCE_EMPTY))
+      continue
+    results.append(
         _process_entity_type(
             client,
             entity_type,
@@ -436,8 +559,7 @@ def run(
             ack_keyword_set_change,
             telemetry,
         )
-        for entity_type in entity_types
-    ]
+    )
 
   committed = sum(
       result['metrics']['staging_rows']
@@ -452,10 +574,15 @@ def run(
           'entity_types_committed': [
               result['entity_type'] for result in results if result['committed']
           ],
+          'entity_types_skipped': [
+              result['entity_type']
+              for result in results
+              if result.get('skipped')
+          ],
           'entity_types_refused': [
               result['entity_type']
               for result in results
-              if not result['committed']
+              if not result['committed'] and not result.get('skipped')
           ],
       },
   )
@@ -540,7 +667,7 @@ def main(request: flask.Request) -> flask.Response:
   refused = [
       result['entity_type']
       for result in summary['results']
-      if not result['committed']
+      if not result['committed'] and not result.get('skipped')
   ]
 
   response['status'] = 'Failed' if refused else 'Success'

@@ -210,19 +210,23 @@ resource "google_cloudfunctions2_function" "report_fetcher" {
     timeout_seconds                  = 540
     available_cpu                    = "1"
     max_instance_request_concurrency = 1
-    environment_variables = {
-      GOOGLE_CLOUD_PROJECT                  = var.project_id
-      VID_EXCL_BIGQUERY_DATASET             = google_bigquery_dataset.dv360.dataset_id
-      DV360_SA_KEY_SECRET                   = google_secret_manager_secret.dv360_sa_key.secret_id
-      DV360_CHANNEL_QUERY_ID                = var.dv360_channel_query_id
-      DV360_VIDEO_QUERY_ID                  = var.dv360_video_query_id
-      DV360_CREATE_QUERIES                  = var.dv360_create_queries ? "true" : "false"
-      DV360_RUN_QUERY                       = var.dv360_run_query ? "true" : "false"
-      DV360_LOOKBACK_DAYS                   = tostring(var.dv360_lookback_days)
-      DV360_REPORT_TIMEZONE                 = var.dv360_report_timezone
-      VID_EXCL_YOUTUBE_CHANNEL_PUBSUB_TOPIC = google_pubsub_topic.youtube_channel.name
-      VID_EXCL_YOUTUBE_VIDEO_PUBSUB_TOPIC   = google_pubsub_topic.youtube_video.name
-    }
+    environment_variables = merge(
+      {
+        GOOGLE_CLOUD_PROJECT                  = var.project_id
+        VID_EXCL_BIGQUERY_DATASET             = google_bigquery_dataset.dv360.dataset_id
+        DV360_SA_KEY_SECRET                   = google_secret_manager_secret.dv360_sa_key.secret_id
+        DV360_CHANNEL_QUERY_ID                = var.dv360_channel_query_id
+        DV360_VIDEO_QUERY_ID                  = var.dv360_video_query_id
+        DV360_CREATE_QUERIES                  = var.dv360_create_queries ? "true" : "false"
+        DV360_RUN_QUERY                       = var.dv360_run_query ? "true" : "false"
+        DV360_LOOKBACK_DAYS                   = tostring(var.dv360_lookback_days)
+        DV360_REPORT_TIMEZONE                 = var.dv360_report_timezone
+        VID_EXCL_YOUTUBE_CHANNEL_PUBSUB_TOPIC = google_pubsub_topic.youtube_channel.name
+      },
+      var.youtube_video_enabled ? {
+        VID_EXCL_YOUTUBE_VIDEO_PUBSUB_TOPIC = google_pubsub_topic.youtube_video.name
+      } : {}
+    )
     ingress_settings               = "ALLOW_INTERNAL_ONLY"
     service_account_email          = google_service_account.dv360.email
     all_traffic_on_latest_revision = true
@@ -363,6 +367,7 @@ resource "google_cloudfunctions2_function" "yt_channel_fetcher" {
 }
 
 resource "google_cloudfunctions2_function" "yt_video_fetcher" {
+  count       = var.youtube_video_enabled ? 1 : 0
   location    = var.region
   name        = "vet-dv360-yt-video-fetcher"
   description = "YouTube video metadata for DV360 placements. No thumbnail or vision pipeline."
@@ -422,14 +427,18 @@ resource "google_cloudfunctions2_function" "yt_video_fetcher" {
 }
 
 resource "google_cloud_run_service_iam_member" "invoker" {
-  for_each = {
-    dispatcher = google_cloudfunctions2_function.dispatcher.name
-    report     = google_cloudfunctions2_function.report_fetcher.name
-    exclusions = google_cloudfunctions2_function.exclusions_fetcher.name
-    channel    = google_cloudfunctions2_function.yt_channel_fetcher.name
-    video      = google_cloudfunctions2_function.yt_video_fetcher.name
-    keyword    = google_cloudfunctions2_function.keyword_matcher.name
-  }
+  for_each = merge(
+    {
+      dispatcher = google_cloudfunctions2_function.dispatcher.name
+      report     = google_cloudfunctions2_function.report_fetcher.name
+      exclusions = google_cloudfunctions2_function.exclusions_fetcher.name
+      channel    = google_cloudfunctions2_function.yt_channel_fetcher.name
+      keyword    = google_cloudfunctions2_function.keyword_matcher.name
+    },
+    var.youtube_video_enabled ? {
+      video = google_cloudfunctions2_function.yt_video_fetcher[0].name
+    } : {}
+  )
   project  = var.project_id
   location = var.region
   service  = each.value

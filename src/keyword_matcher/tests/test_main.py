@@ -49,8 +49,10 @@ class _FakeBigQueryClient:
       previous_counts: Optional[dict[str, int]] = None,
       staging_counts: Optional[dict[str, int]] = None,
       raise_on_staging: bool = False,
+      eligible: Optional[dict[str, int]] = None,
   ):
     self.keywords = _KEYWORDS if keywords is None else keywords
+    self.eligible = {'video': 10, 'channel': 10} if eligible is None else eligible
     self.previous_counts = (
         dict(_HEALTHY_COUNTS) if previous_counts is None else previous_counts
     )
@@ -64,6 +66,10 @@ class _FakeBigQueryClient:
   def query(self, statement: str, job_config=None) -> _FakeQueryJob:
     del job_config  # The fake does not bind parameters.
     self.statements.append(statement)
+
+    if 'AS eligible_rows' in statement:
+      kind = 'video' if 'youtube_video' in statement else 'channel'
+      return _FakeQueryJob([{'eligible_rows': self.eligible.get(kind, 0)}])
 
     if statement.startswith('SELECT keyword FROM'):
       return _FakeQueryJob([{'keyword': word} for word in self.keywords])
@@ -249,6 +255,41 @@ def test_http_success_returns_200():
     response = main.main(_FakeRequest({}))
   assert response.status_code == 200
   assert json.loads(response.get_data(as_text=True))['status'] == 'Success'
+
+
+def test_disabled_entity_type_is_skipped_and_returns_200(monkeypatch):
+  """Channel-only mode must not 500 because video was not processed."""
+  monkeypatch.setenv('VET_KEYWORD_ENTITY_TYPES', 'channel')
+  client = _FakeBigQueryClient()
+  auth_patch, client_patch = _patch_client(client)
+  with auth_patch, client_patch:
+    response = main.main(_FakeRequest({}))
+  assert response.status_code == 200
+  body = json.loads(response.get_data(as_text=True))
+  by_type = {item['entity_type']: item for item in body['summary']['results']}
+  assert by_type['video']['skipped'] is True
+  assert by_type['video']['abort_reason'] == 'entity_type_disabled'
+  assert by_type['channel']['committed'] is True
+  assert len(client.merges) == 1
+
+
+def test_empty_source_is_skipped_without_breaker_refusal(monkeypatch):
+  """Zero eligible rows is not staging_produced_no_detections."""
+  monkeypatch.delenv('VET_KEYWORD_ENTITY_TYPES', raising=False)
+  client = _FakeBigQueryClient(eligible={'video': 0, 'channel': 10})
+  auth_patch, client_patch = _patch_client(client)
+  with auth_patch, client_patch:
+    response = main.main(_FakeRequest({}))
+  assert response.status_code == 200
+  body = json.loads(response.get_data(as_text=True))
+  by_type = {item['entity_type']: item for item in body['summary']['results']}
+  assert by_type['video']['skipped'] is True
+  assert by_type['video']['abort_reason'] == 'source_empty'
+  assert by_type['channel']['committed'] is True
+  assert not any(
+      item['abort_reason'] == 'staging_produced_no_detections'
+      for item in body['summary']['results']
+  )
 
 
 def test_http_refusal_returns_500():

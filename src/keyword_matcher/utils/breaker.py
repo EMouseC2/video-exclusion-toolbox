@@ -20,6 +20,11 @@ corpus. Because detections are merged into a persistent table, aborting an
 anomalous run leaves the existing detections untouched and surfaces an explicit
 error to the caller.
 
+An empty source table is not this case. The caller skips that entity type
+before ``evaluate`` and does not merge, so previous detections stay. This
+breaker still refuses a non-empty corpus whose staging table matches nothing
+(``staging_produced_no_detections``), including when previous detections exist.
+
 This module performs no input or output. It is handed counts and returns a
 decision, so every branch can be tested without BigQuery.
 

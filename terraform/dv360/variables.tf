@@ -155,6 +155,28 @@ variable "scheduler_paused" {
   default     = false
 }
 
+variable "keyword_entity_types" {
+  type        = list(string)
+  description = "Entity types the keyword matcher processes. Disabled types are skipped and do not fail the HTTP call. Channel-only: [\"channel\"]."
+  default     = ["channel", "video"]
+
+  validation {
+    condition = (
+      length(var.keyword_entity_types) > 0
+      && alltrue([
+        for item in var.keyword_entity_types : contains(["channel", "video"], item)
+      ])
+    )
+    error_message = "keyword_entity_types must list channel and/or video."
+  }
+}
+
+variable "youtube_video_enabled" {
+  type        = bool
+  description = "When false, the video metadata fetcher is not deployed and video ids are not published. Pair with keyword_entity_types = [\"channel\"]."
+  default     = true
+}
+
 variable "youtube_daily_quota_units" {
   type        = number
   description = "YouTube Data API list calls allowed in ONE fetcher run. The channel fetcher and the video fetcher each receive this cap; it is not a shared pool. Each call costs 1 unit and covers up to 50 ids. Example: 4000 each is 8000 combined, under the 10000 unit/day project quota. Default 8000 is per fetcher."

@@ -352,6 +352,7 @@ resource "google_cloudfunctions2_function" "keyword_matcher" {
         VET_DETECTION_TABLE             = google_bigquery_table.detection.table_id
         VET_MIN_RETENTION_RATIO         = tostring(var.keyword_min_retention_ratio)
         VET_MIN_KEYWORD_RETENTION_RATIO = tostring(var.keyword_min_keyword_retention_ratio)
+        VET_KEYWORD_ENTITY_TYPES        = join(",", var.keyword_entity_types)
       },
       var.exclusion_keywords_sheet_id == "" ? {
         VET_EXCLUSION_KEYWORDS = jsonencode(var.exclusion_keywords)
@@ -385,10 +386,30 @@ resource "google_cloudfunctions2_function" "keyword_matcher" {
   ]
 }
 
+resource "google_pubsub_topic" "keyword_match_dead_letter" {
+  name                       = "vet-dv360-keyword-match-dead-letter"
+  message_retention_duration = "604800s"
+  depends_on                 = [google_project_service.dv360]
+}
+
+# Pub/Sub moves a message here itself, so its service agent needs to publish
+# to the dead-letter topic and subscribe to the source subscription.
+resource "google_pubsub_topic_iam_member" "keyword_dead_letter_publisher" {
+  project = var.project_id
+  topic   = google_pubsub_topic.keyword_match_dead_letter.name
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
 resource "google_pubsub_subscription" "keyword_match" {
   name                 = "vet-dv360-keyword-match-push"
   topic                = google_pubsub_topic.keyword_match.id
   ack_deadline_seconds = 300
+
+  dead_letter_policy {
+    dead_letter_topic     = google_pubsub_topic.keyword_match_dead_letter.id
+    max_delivery_attempts = 5
+  }
 
   push_config {
     push_endpoint = google_cloudfunctions2_function.keyword_matcher.service_config[0].uri
@@ -406,5 +427,13 @@ resource "google_pubsub_subscription" "keyword_match" {
   depends_on = [
     google_cloud_run_service_iam_member.invoker,
     google_service_account_iam_member.pubsub_token_creator,
+    google_pubsub_topic_iam_member.keyword_dead_letter_publisher,
   ]
+}
+
+resource "google_pubsub_subscription_iam_member" "keyword_dead_letter_subscriber" {
+  project      = var.project_id
+  subscription = google_pubsub_subscription.keyword_match.name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
