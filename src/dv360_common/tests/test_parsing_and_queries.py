@@ -132,6 +132,41 @@ def test_parse_video_fixture_keeps_aggregate_and_skips_total():
   assert sum(row['impressions'] for row in rows) == 618
 
 
+def test_unlabeled_total_row_is_dropped_and_does_not_double_metrics():
+  """The live CSV total has empty currency and placement and equals the sum."""
+  csv_text = """
+Advertiser Currency,Placement (All),Impressions,Clicks,Revenue (Advertiser Currency),TrueView: Views
+TRY,www.youtube.com/video/aaBbCcDdEe1,100,5,10,40
+TRY,www.youtube.com/video/1234567890a,8,0,1,1
+,,,108,5,11,41
+
+Report Time: 2026/01/15 06:00 GMT
+Date Range: 2025/12/16 to 2026/01/15
+""".strip()
+  rows = parse_report_csv(
+      csv_text, 'video', '6791933647', '2026-01-15T06:00:00+00:00'
+  )
+  assert len(rows) == 2
+  assert sum(row['impressions'] for row in rows) == 108
+  assert all(row['currency'] == 'TRY' for row in rows)
+  assert all(row['placement_url'] for row in rows)
+
+
+def test_toplam_label_stops_the_report_before_metadata():
+  csv_text = """
+Advertiser Currency,Placement (All YouTube Channels),Placement Name (All YouTube Channels),Impressions,Clicks,Revenue (Advertiser Currency),TrueView: Views
+TRY,www.youtube.com/channel/UC1111111111111111111111,Example,10,1,1,2
+,Toplam,,10,1,1,2
+Rapor Zamanı: 2026/01/15
+""".strip()
+  rows = parse_report_csv(
+      csv_text, 'channel', '6791933647', '2026-01-15T06:00:00+00:00'
+  )
+  assert len(rows) == 1
+  assert rows[0]['impressions'] == 10
+  assert rows[0]['channel_id'] == 'UC1111111111111111111111'
+
+
 def test_duplicate_placement_rows_are_summed():
   csv_text = """
 Advertiser Currency,Placement (All),Impressions,Clicks,Revenue (Advertiser Currency),TrueView: Views

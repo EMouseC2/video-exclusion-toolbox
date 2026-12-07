@@ -9,6 +9,7 @@ resource "google_cloud_scheduler_job" "dispatch_advertisers" {
   description      = "Daily DV360 advertiser dispatch. Read-only downstream; no exclusion writes."
   schedule         = var.scheduler_cron
   time_zone        = var.scheduler_timezone
+  paused           = var.scheduler_paused
   attempt_deadline = "320s"
   region           = var.region
 
@@ -33,6 +34,7 @@ resource "google_cloud_scheduler_job" "keyword_match" {
   description      = "Builds VideosToExclude and ChannelsToExclude from YouTube metadata. Does not write exclusions to DV360."
   schedule         = var.keyword_matcher_cron
   time_zone        = var.scheduler_timezone
+  paused           = var.scheduler_paused
   attempt_deadline = "320s"
   region           = var.region
 

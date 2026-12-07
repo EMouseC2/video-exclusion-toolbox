@@ -190,6 +190,8 @@ corpus AS (
   SELECT
     {', '.join(corpus_columns)}
   FROM {source}
+  WHERE {config.id_column} IS NOT NULL
+    AND TRIM({config.id_column}) != ''
   -- The append-only ingestion pipeline can write duplicate snapshots per
   -- identifier over time. Deduplicating to the latest row per identifier
   -- prevents emitting duplicate detections for the same entity and keyword.

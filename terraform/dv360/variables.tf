@@ -149,6 +149,30 @@ variable "keyword_min_keyword_retention_ratio" {
   default     = 0.9
 }
 
+variable "scheduler_paused" {
+  type        = bool
+  description = "When true, vet-dv360-dispatch-advertisers and vet-dv360-keyword-match are applied paused. Set this before a later apply if the jobs were paused in the console and must stay paused."
+  default     = false
+}
+
+variable "youtube_daily_quota_units" {
+  type        = number
+  description = "YouTube Data API list calls allowed in one fetcher run. Each call costs 1 unit and covers up to 50 ids. Default 8000 leaves room under the 10000 unit/day project quota."
+  default     = 8000
+}
+
+variable "youtube_min_daily_impressions" {
+  type        = number
+  description = "Channels are sent to the YouTube API only when lookback-window impressions / lookback days is at least this value. 10000 over 7 days means 70000 impressions."
+  default     = 10000
+}
+
+variable "youtube_video_min_daily_impressions" {
+  type        = number
+  description = "Same daily-impression threshold applied per video. Independent of youtube_min_daily_impressions."
+  default     = 10000
+}
+
 variable "youtube_api_key_secret_id" {
   type        = string
   description = "Optional Secret Manager secret id for a YouTube Data API key. Empty uses runtime ADC with the youtube.readonly scope. The YouTube Data API rejects service-account tokens, so set this for the DV360 runtime SA."

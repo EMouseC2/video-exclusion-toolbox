@@ -70,7 +70,22 @@ _FOOTER_PREFIXES = (
     'partner name',
     'grand total',
     'total',
+    'totals',
+    'toplam',
+    'genel toplam',
+    'rapor zaman',
+    'rapor tarihi',
+    'tarih aral',
+    'gruplama',
+    'filtre',
 )
+_TOTAL_LABELS = {
+    'total',
+    'totals',
+    'grand total',
+    'toplam',
+    'genel toplam',
+}
 
 _CHANNEL_ID_RE = re.compile(r'channel/(UC[A-Za-z0-9_-]{22})', re.IGNORECASE)
 _VIDEO_ID_RE = re.compile(
@@ -176,24 +191,33 @@ def extract_video_id(url: Optional[str]) -> tuple[str, bool]:
 
 
 def _is_footer_row(cells: list[str]) -> bool:
+  """True for Bid Manager totals and the report-end metadata block.
+
+  A grand-total row often has an empty currency and an empty placement and
+  carries the sum of every metric. Keeping it doubles the totals. Metadata
+  such as ``Report Time`` may sit in a later column after a blank line, or
+  on a row whose first cell is empty.
+  """
   if not any(cell.strip() for cell in cells):
     return True
   normalized_cells = [_normalize_header(cell) for cell in cells if cell.strip()]
-  if any(cell in {'total', 'grand total'} for cell in normalized_cells):
+  if any(cell in _TOTAL_LABELS for cell in normalized_cells):
     return True
-  first = _normalize_header(cells[0])
-  if not first:
-    return False
-  if first in _FOOTER_PREFIXES or any(
-      first.startswith(prefix + ':') or first.startswith(prefix + ' ')
-      for prefix in _FOOTER_PREFIXES
-  ):
-    return True
-  # A lone "Report Time: ..." cell sometimes lands in column 0 with the colon
-  # attached to a longer label that did not match the prefixes above.
-  if first.endswith(':') and 'http' not in first and 'youtube' not in first:
-    return True
+  for cell in normalized_cells:
+    if any(cell.startswith(prefix) for prefix in _FOOTER_PREFIXES):
+      return True
+    if cell.endswith(':') and 'http' not in cell and 'youtube' not in cell:
+      return True
   return False
+
+
+def _is_unlabeled_total(currency: str, placement: str) -> bool:
+  """True when a row has no currency and no placement.
+
+  Real rows in this report always carry advertiser currency. The unlabeled
+  grand total does not, and its metrics are the sum of the rows above it.
+  """
+  return not (currency or '').strip() and not (placement or '').strip()
 
 
 def _match_header(header: str, choices: set[str]) -> bool:
@@ -331,6 +355,8 @@ def parse_report_csv(
     assert column_map is not None
     placement = _cell(row, column_map['placement'])
     currency = _cell(row, column_map['currency'])
+    if _is_unlabeled_total(currency, placement):
+      break
     if kind == 'channel':
       entity_id, unattributed = extract_channel_id(placement)
       record = {

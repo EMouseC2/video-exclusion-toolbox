@@ -563,6 +563,7 @@ def test_main_cloudevent_valid_payload_returns_200(mock_run):
       customer_id='1234567890',
       run_id='run-vid-123',
       telemetry=mock.ANY,
+      lookback_days=None,
   )
 
 
@@ -611,6 +612,38 @@ def test_main_cloudevent_runtime_error_returns_500(mock_run):
   res, status = main.main(event)
   assert status == 500
   assert 'Internal Server Error' in res
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_video_ids_use_their_own_daily_impression_threshold(mock_bq_client_cls):
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  mock_query_job.result.return_value = []
+
+  main.get_unprocessed_video_ids(
+      bq_client=mock_client,
+      project_id='p',
+      dataset_id='video_exclusion_toolbox_dv360',
+      source_table='dv360_report_video',
+      target_table='youtube_video',
+      id_column='advertiser_id',
+      lookback_days=7,
+      min_daily_impressions=10000,
+      max_units=1,
+  )
+  query = mock_client.query.call_args[0][0]
+  assert 'ORDER BY impressions DESC' in query
+  assert 'SAFE_DIVIDE(impressions, @lookback_days) >= @min_daily_impressions' in query
+  assert "TRIM(video_id) != \"\"" in query
+  params = {
+      param.name: param.value
+      for param in mock_client.query.call_args.kwargs['job_config'].query_parameters
+  }
+  assert params['min_daily_impressions'] == 10000
+  assert params['lookback_days'] == 7
+  assert params['max_ids'] == 50
 
 
 @mock.patch.object(main.bigquery, 'Client')

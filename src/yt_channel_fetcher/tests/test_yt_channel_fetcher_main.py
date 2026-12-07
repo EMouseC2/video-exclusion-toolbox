@@ -392,6 +392,7 @@ def test_main_cloudevent_valid_payload_returns_200(mock_run):
       customer_id='1234567890',
       run_id='run-123',
       telemetry=mock.ANY,
+      lookback_days=None,
   )
 
 
@@ -498,6 +499,88 @@ def test_run_publishes_keyword_match_after_metadata(
   assert mock_publish_batch.call_args.kwargs['messages'] == [
       {'ack_keyword_set_change': False}
   ]
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_channel_ids_require_daily_impression_threshold(mock_bq_client_cls):
+  """70_000 impressions over 7 days is 10_000 per day and is included."""
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  mock_query_job.result.return_value = []
+
+  main.get_unprocessed_channel_ids(
+      bq_client=mock_client,
+      project_id='p',
+      dataset_id='video_exclusion_toolbox_dv360',
+      source_table='dv360_report_channel',
+      target_table='youtube_channel',
+      customer_id='6791933647',
+      id_column='advertiser_id',
+      lookback_days=7,
+      min_daily_impressions=10000,
+      max_units=8000,
+  )
+  query = mock_client.query.call_args[0][0]
+  assert 'ORDER BY impressions DESC' in query
+  assert 'SAFE_DIVIDE(impressions, @lookback_days) >= @min_daily_impressions' in query
+  assert "TRIM(channel_id) != \"\"" in query
+  params = {
+      param.name: param.value
+      for param in mock_client.query.call_args.kwargs['job_config'].query_parameters
+  }
+  assert params['lookback_days'] == 7
+  assert params['min_daily_impressions'] == 10000
+  assert params['max_ids'] == 8000 * 50
+
+
+def test_fetch_flushes_each_chunk_and_stops_on_quota():
+  calls = {'n': 0}
+  flushed = []
+
+  class _Request:
+    def __init__(self, ids):
+      self._ids = ids
+
+    def execute(self, num_retries=0):
+      del num_retries
+      calls['n'] += 1
+      if calls['n'] == 2:
+        error = googleapiclient_errors.HttpError(
+            mock.Mock(status=403),
+            b'{"error":{"errors":[{"reason":"quotaExceeded"}]}}',
+        )
+        raise error
+      return {
+          'items': [{
+              'id': item_id,
+              'snippet': {'title': item_id},
+              'statistics': {},
+          } for item_id in self._ids]
+      }
+
+  class _Channels:
+    def list(self, **kwargs):
+      return _Request(kwargs['id'].split(','))
+
+  class _Service:
+    def channels(self):
+      return _Channels()
+
+  ids = [f'UC{i:022d}' for i in range(60)]
+  with pytest.raises(main.YouTubeQuotaExceeded) as raised:
+    main.fetch_channel_metadata_from_youtube(
+        youtube_service=_Service(),
+        channel_ids=ids,
+        now_iso='2026-01-15T00:00:00+00:00',
+        flush_callback=flushed.append,
+        flush_every_chunks=1,
+        max_units=10,
+    )
+  assert len(flushed) == 1
+  assert len(flushed[0]) == 50
+  assert raised.value.written == 50
 
 
 def test_get_unprocessed_channel_ids_rejects_unsafe_column():

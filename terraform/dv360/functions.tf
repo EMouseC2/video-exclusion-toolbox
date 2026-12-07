@@ -311,18 +311,22 @@ resource "google_cloudfunctions2_function" "yt_channel_fetcher" {
   service_config {
     max_instance_count               = 5
     min_instance_count               = 0
-    available_memory                 = "512Mi"
-    timeout_seconds                  = 540
+    available_memory                 = "1Gi"
+    timeout_seconds                  = 1800
     available_cpu                    = "1"
     max_instance_request_concurrency = 1
     environment_variables = merge(
       {
-        GOOGLE_CLOUD_PROJECT      = var.project_id
-        VID_EXCL_BIGQUERY_DATASET = google_bigquery_dataset.dv360.dataset_id
-        VET_BIGQUERY_SOURCE_TABLE = google_bigquery_table.report_channel.table_id
-        VET_BIGQUERY_TARGET_TABLE = google_bigquery_table.youtube_channel.table_id
-        VET_SOURCE_ID_COLUMN      = "advertiser_id"
-        VET_KEYWORD_MATCH_TOPIC   = google_pubsub_topic.keyword_match.name
+        GOOGLE_CLOUD_PROJECT              = var.project_id
+        VID_EXCL_BIGQUERY_DATASET         = google_bigquery_dataset.dv360.dataset_id
+        VET_BIGQUERY_SOURCE_TABLE         = google_bigquery_table.report_channel.table_id
+        VET_BIGQUERY_TARGET_TABLE         = google_bigquery_table.youtube_channel.table_id
+        VET_SOURCE_ID_COLUMN              = "advertiser_id"
+        VET_KEYWORD_MATCH_TOPIC           = google_pubsub_topic.keyword_match.name
+        VET_YOUTUBE_MAX_UNITS             = tostring(var.youtube_daily_quota_units)
+        VET_LOOKBACK_DAYS                 = tostring(var.dv360_lookback_days)
+        VET_YOUTUBE_MIN_DAILY_IMPRESSIONS = tostring(var.youtube_min_daily_impressions)
+        VET_EXCLUDE_UNATTRIBUTED          = "true"
       },
       var.youtube_api_key_secret_id == "" ? {} : {
         YOUTUBE_API_KEY_SECRET = var.youtube_api_key_secret_id
@@ -366,18 +370,22 @@ resource "google_cloudfunctions2_function" "yt_video_fetcher" {
   service_config {
     max_instance_count               = 5
     min_instance_count               = 0
-    available_memory                 = "512Mi"
-    timeout_seconds                  = 540
+    available_memory                 = "1Gi"
+    timeout_seconds                  = 1800
     available_cpu                    = "1"
     max_instance_request_concurrency = 1
     environment_variables = merge(
       {
-        GOOGLE_CLOUD_PROJECT      = var.project_id
-        VID_EXCL_BIGQUERY_DATASET = google_bigquery_dataset.dv360.dataset_id
-        VET_BIGQUERY_SOURCE_TABLE = google_bigquery_table.report_video.table_id
-        VET_BIGQUERY_TARGET_TABLE = google_bigquery_table.youtube_video.table_id
-        VET_SOURCE_ID_COLUMN      = "advertiser_id"
-        VET_KEYWORD_MATCH_TOPIC   = google_pubsub_topic.keyword_match.name
+        GOOGLE_CLOUD_PROJECT                    = var.project_id
+        VID_EXCL_BIGQUERY_DATASET               = google_bigquery_dataset.dv360.dataset_id
+        VET_BIGQUERY_SOURCE_TABLE               = google_bigquery_table.report_video.table_id
+        VET_BIGQUERY_TARGET_TABLE               = google_bigquery_table.youtube_video.table_id
+        VET_SOURCE_ID_COLUMN                    = "advertiser_id"
+        VET_KEYWORD_MATCH_TOPIC                 = google_pubsub_topic.keyword_match.name
+        VET_YOUTUBE_MAX_UNITS                   = tostring(var.youtube_daily_quota_units)
+        VET_LOOKBACK_DAYS                       = tostring(var.dv360_lookback_days)
+        VET_YOUTUBE_VIDEO_MIN_DAILY_IMPRESSIONS = tostring(var.youtube_video_min_daily_impressions)
+        VET_EXCLUDE_UNATTRIBUTED                = "true"
       },
       var.youtube_api_key_secret_id == "" ? {} : {
         YOUTUBE_API_KEY_SECRET = var.youtube_api_key_secret_id

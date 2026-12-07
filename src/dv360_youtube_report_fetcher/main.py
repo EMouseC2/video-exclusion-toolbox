@@ -339,6 +339,7 @@ def _publish_downstream(
     advertiser_id: str,
     partition_date: datetime.date,
     topic_env: str,
+    lookback_days: int,
 ) -> None:
   """Notifies the YouTube metadata fetcher for this advertiser and day."""
   topic_id = os.environ.get(topic_env, '').strip()
@@ -351,6 +352,7 @@ def _publish_downstream(
           'advertiser_id': advertiser_id,
           'customer_id': advertiser_id,
           'date_partition': partition_date.isoformat(),
+          'lookback_days': int(lookback_days),
       }],
       logger=logger,
   )
@@ -548,6 +550,7 @@ def run(
           advertiser_id=advertiser_id,
           partition_date=today,
           topic_env=topic_env,
+          lookback_days=lookback_days,
       )
     counts[f'{kind}_rows'] = len(records)
     telemetry.log_step(

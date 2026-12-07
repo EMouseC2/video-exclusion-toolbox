@@ -21,11 +21,127 @@ client is built with that key instead. The key is never logged.
 """
 
 import os
-from typing import Any, Optional
+from typing import Any, Optional  # Optional used by youtube_lookback_days.
 
 # Scope for public YouTube Data API reads. Do not widen this to youtube or
 # youtube.force-ssl; the fetchers only list public metadata.
 YOUTUBE_READONLY_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly'
+
+# One videos.list or channels.list call costs 1 unit and carries up to 50 ids.
+# 8,000 leaves headroom under the default 10,000 unit/day project quota.
+DEFAULT_MAX_UNITS = 8000
+DEFAULT_FLUSH_EVERY_CHUNKS = 200
+DEFAULT_FLUSH_EVERY_ROWS = 10000
+
+
+class YouTubeQuotaExceeded(Exception):
+  """Daily or per-run YouTube quota is exhausted.
+
+  ``written`` is how many rows were already saved to BigQuery. Callers should
+  log this and return HTTP 200 so Eventarc does not refetch those ids.
+  """
+
+  def __init__(self, written: int):
+    self.written = written
+    super().__init__(
+        f'YouTube quotaExceeded after saving {written} rows'
+    )
+
+
+def youtube_max_units() -> int:
+  """Units allowed in one fetcher run. ``VET_YOUTUBE_MAX_UNITS``, default 8000."""
+  raw = os.environ.get('VET_YOUTUBE_MAX_UNITS', str(DEFAULT_MAX_UNITS)).strip()
+  try:
+    return max(int(raw), 0)
+  except ValueError:
+    return DEFAULT_MAX_UNITS
+
+
+def youtube_lookback_days(explicit: Optional[int] = None) -> int:
+  """Lookback used to turn window impressions into a daily average."""
+  if explicit is not None:
+    try:
+      return max(int(explicit), 1)
+    except (TypeError, ValueError):
+      return 7
+  raw = (
+      os.environ.get('VET_LOOKBACK_DAYS')
+      or os.environ.get('DV360_LOOKBACK_DAYS')
+      or '7'
+  )
+  try:
+    return max(int(str(raw).strip()), 1)
+  except ValueError:
+    return 7
+
+
+def youtube_min_daily_impressions(kind: str = 'channel') -> int:
+  """Minimum average daily impressions required before a YouTube API call.
+
+  Channels read ``VET_YOUTUBE_MIN_DAILY_IMPRESSIONS``. Videos prefer
+  ``VET_YOUTUBE_VIDEO_MIN_DAILY_IMPRESSIONS`` and fall back to the channel
+  setting. Unset means 0, so the Ads path does not apply a threshold.
+  """
+  if kind == 'video':
+    specific = os.environ.get('VET_YOUTUBE_VIDEO_MIN_DAILY_IMPRESSIONS')
+    if specific is not None and str(specific).strip() != '':
+      try:
+        return max(int(str(specific).strip()), 0)
+      except ValueError:
+        return 0
+  raw = os.environ.get('VET_YOUTUBE_MIN_DAILY_IMPRESSIONS', '0')
+  try:
+    return max(int(str(raw).strip() or '0'), 0)
+  except ValueError:
+    return 0
+
+
+def exclude_unattributed_rows() -> bool:
+  """True when footer/unattributed report rows must be left out of the threshold."""
+  return os.environ.get('VET_EXCLUDE_UNATTRIBUTED', '').strip().lower() in {
+      '1',
+      'true',
+      'yes',
+      'y',
+  }
+
+
+def youtube_flush_every_chunks() -> int:
+  raw = os.environ.get(
+      'VET_YOUTUBE_FLUSH_EVERY_CHUNKS', str(DEFAULT_FLUSH_EVERY_CHUNKS)
+  ).strip()
+  try:
+    return max(int(raw), 1)
+  except ValueError:
+    return DEFAULT_FLUSH_EVERY_CHUNKS
+
+
+def youtube_flush_every_rows() -> int:
+  raw = os.environ.get(
+      'VET_YOUTUBE_FLUSH_EVERY_ROWS', str(DEFAULT_FLUSH_EVERY_ROWS)
+  ).strip()
+  try:
+    return max(int(raw), 1)
+  except ValueError:
+    return DEFAULT_FLUSH_EVERY_ROWS
+
+
+def is_youtube_quota_exceeded(err: BaseException) -> bool:
+  """True for a YouTube Data API 403 quotaExceeded or dailyLimitExceeded."""
+  status = getattr(getattr(err, 'resp', None), 'status', None)
+  try:
+    status_code = int(status)
+  except (TypeError, ValueError):
+    status_code = 0
+  if status_code != 403:
+    return False
+  content = getattr(err, 'content', b'') or b''
+  if isinstance(content, bytes):
+    text = content.decode('utf-8', errors='replace')
+  else:
+    text = str(content)
+  text = f'{text} {err}'
+  return 'quotaExceeded' in text or 'dailyLimitExceeded' in text
 
 
 def youtube_api_key(

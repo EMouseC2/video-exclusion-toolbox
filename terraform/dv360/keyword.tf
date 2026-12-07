@@ -215,7 +215,10 @@ resource "google_bigquery_table" "videos_to_exclude" {
         ) AS reason
       FROM matched AS m
       LEFT JOIN videos AS v ON v.video_id = m.entity_id
-      WHERE (v.availability_status IS NULL OR v.availability_status != 'DELETED')
+      WHERE m.entity_id IS NOT NULL
+        AND TRIM(m.entity_id) != ''
+        AND v.video_id IS NOT NULL
+        AND (v.availability_status IS NULL OR v.availability_status != 'DELETED')
     EOT
   }
 }
@@ -283,6 +286,9 @@ resource "google_bigquery_table" "channels_to_exclude" {
         ) AS reason
       FROM matched AS m
       LEFT JOIN channels AS c ON c.channel_id = m.entity_id
+      WHERE m.entity_id IS NOT NULL
+        AND TRIM(m.entity_id) != ''
+        AND c.channel_id IS NOT NULL
     EOT
   }
 }
