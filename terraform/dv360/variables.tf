@@ -157,7 +157,7 @@ variable "scheduler_paused" {
 
 variable "youtube_daily_quota_units" {
   type        = number
-  description = "YouTube Data API list calls allowed in one fetcher run. Each call costs 1 unit and covers up to 50 ids. Default 8000 leaves room under the 10000 unit/day project quota."
+  description = "YouTube Data API list calls allowed in ONE fetcher run. The channel fetcher and the video fetcher each receive this cap; it is not a shared pool. Each call costs 1 unit and covers up to 50 ids. Example: 4000 each is 8000 combined, under the 10000 unit/day project quota. Default 8000 is per fetcher."
   default     = 8000
 }
 

@@ -1,5 +1,34 @@
 locals {
   dv360_dataset = "${var.project_id}.${var.bq_dataset}"
+
+  # Old Bid Manager footer rows are already stored: empty currency and empty
+  # placement, sometimes unattributed=TRUE, holding the grand total. Drop them
+  # here. Do not delete the base tables. A currency plus a real placement,
+  # including the unattributed bucket youtube.com, stays. That row is not the
+  # grand total; summing it with per-video rows counts only traffic Bid Manager
+  # did not attribute to a video URL.
+  report_total_labels = "'total', 'totals', 'grand total', 'toplam', 'genel toplam'"
+
+  video_report_not_footer = <<-EOT
+    NOT (
+      (currency IS NULL OR TRIM(IFNULL(currency, '')) = '')
+      AND (placement_url IS NULL OR TRIM(IFNULL(placement_url, '')) = '')
+      AND (video_id IS NULL OR TRIM(IFNULL(video_id, '')) = '')
+    )
+    AND LOWER(TRIM(IFNULL(placement_url, ''))) NOT IN (${local.report_total_labels})
+    AND LOWER(TRIM(IFNULL(video_id, ''))) NOT IN (${local.report_total_labels})
+  EOT
+
+  channel_report_not_footer = <<-EOT
+    NOT (
+      (currency IS NULL OR TRIM(IFNULL(currency, '')) = '')
+      AND (channel_url IS NULL OR TRIM(IFNULL(channel_url, '')) = '')
+      AND (channel_id IS NULL OR TRIM(IFNULL(channel_id, '')) = '')
+    )
+    AND LOWER(TRIM(IFNULL(channel_url, ''))) NOT IN (${local.report_total_labels})
+    AND LOWER(TRIM(IFNULL(channel_id, ''))) NOT IN (${local.report_total_labels})
+    AND LOWER(TRIM(IFNULL(channel_name, ''))) NOT IN (${local.report_total_labels})
+  EOT
 }
 
 resource "google_bigquery_table" "report_video_aggregated" {
@@ -24,6 +53,7 @@ resource "google_bigquery_table" "report_video_aggregated" {
           unattributed,
           datetime_updated
         FROM `${local.dv360_dataset}.dv360_report_video`
+        WHERE ${local.video_report_not_footer}
         QUALIFY ROW_NUMBER() OVER (
           PARTITION BY advertiser_id, currency, placement_url
           ORDER BY datetime_updated DESC
@@ -37,6 +67,7 @@ resource "google_bigquery_table" "report_video_aggregated" {
           MIN(datetime_updated) AS first_seen,
           MAX(datetime_updated) AS last_seen
         FROM `${local.dv360_dataset}.dv360_report_video`
+        WHERE ${local.video_report_not_footer}
         GROUP BY 1, 2, 3
       )
       SELECT
@@ -85,6 +116,7 @@ resource "google_bigquery_table" "report_channel_aggregated" {
           unattributed,
           datetime_updated
         FROM `${local.dv360_dataset}.dv360_report_channel`
+        WHERE ${local.channel_report_not_footer}
         QUALIFY ROW_NUMBER() OVER (
           PARTITION BY advertiser_id, currency, channel_url
           ORDER BY datetime_updated DESC
@@ -98,6 +130,7 @@ resource "google_bigquery_table" "report_channel_aggregated" {
           MIN(datetime_updated) AS first_seen,
           MAX(datetime_updated) AS last_seen
         FROM `${local.dv360_dataset}.dv360_report_channel`
+        WHERE ${local.channel_report_not_footer}
         GROUP BY 1, 2, 3
       )
       SELECT

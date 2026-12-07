@@ -1,0 +1,22 @@
+# Copy to terraform.tfvars. Do not commit terraform.tfvars.
+
+project_id             = "YOUR_PROJECT"
+region                 = "europe-west2"
+bq_dataset             = "video_exclusion_toolbox_dv360"
+config_sheet_id        = ""
+dv360_sa_key_secret_id = "dv360-sa-key"
+dv360_advertiser_ids   = "6791933647"
+dv360_lookback_days    = 7
+dv360_channel_query_id = "1830460863"
+dv360_video_query_id   = "1830461518"
+dv360_run_query        = true
+scheduler_timezone     = "Europe/Istanbul"
+scheduler_paused       = false
+
+# Per fetcher, not a shared budget. The channel fetcher and the video fetcher
+# each may spend this many YouTube Data API units in one run. 4000 each is
+# 8000 combined, under the default 10,000 unit/day project quota.
+youtube_daily_quota_units           = 4000
+youtube_min_daily_impressions       = 10000
+youtube_video_min_daily_impressions = 10000
+youtube_api_key_secret_id           = "youtube-data-api-key"
