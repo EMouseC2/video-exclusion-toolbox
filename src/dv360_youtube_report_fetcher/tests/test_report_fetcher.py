@@ -14,10 +14,18 @@
 """Report fetcher tests. Bid Manager, GCS, and BigQuery are mocked."""
 
 import datetime
+import logging
 import pathlib
 from unittest import mock
 
+import pytest
+import requests
 from dv360_youtube_report_fetcher import main
+
+_SIGNED_URL = (
+    'https://storage.googleapis.com/dbg-bucket/report.csv'
+    '?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=SECRETVALUE'
+)
 
 _FIXTURES = pathlib.Path(__file__).resolve().parent / 'fixtures'
 
@@ -300,3 +308,129 @@ def test_create_queries_builds_daily_youtube_query(monkeypatch):
   ]
   assert 'METRIC_MEDIA_COST' not in created['params']['metrics']
   assert 'METRIC_TOTAL_CONVERSIONS' not in created['params']['metrics']
+
+
+class _StreamResponse:
+  """Minimal streaming response. No Authorization handling."""
+
+  def __init__(self, status_code: int, body: bytes):
+    self.status_code = status_code
+    self._body = body
+    self.closed = False
+
+  def iter_content(self, chunk_size: int = 1):
+    del chunk_size
+    yield self._body
+
+  def close(self) -> None:
+    self.closed = True
+
+
+def _attach_log(caplog):
+  main.logger.addHandler(caplog.handler)
+  main.logger.setLevel(logging.INFO)
+
+
+def test_download_report_csv_uses_plain_get_and_streams(monkeypatch):
+  """Signed GCS URLs 403 when an Authorization header is added."""
+  response = _StreamResponse(200, b'Advertiser Currency,Impressions\nTRY,1\n')
+  seen = {}
+
+  def fake_get(url, timeout=None, stream=None, **kwargs):
+    seen['url'] = url
+    seen['timeout'] = timeout
+    seen['stream'] = stream
+    seen['kwargs'] = kwargs
+    return response
+
+  monkeypatch.setattr(requests, 'get', fake_get)
+  text = main.download_report_csv(_SIGNED_URL, credentials=mock.Mock())
+  assert text.startswith('Advertiser Currency')
+  assert seen['timeout'] == 180
+  assert seen['stream'] is True
+  assert 'auth' not in seen['kwargs']
+  headers = seen['kwargs'].get('headers') or {}
+  assert 'Authorization' not in headers
+  assert response.closed
+
+
+def test_download_http_error_does_not_log_signed_query(caplog, monkeypatch):
+  """raise_for_status text includes the signed query; logs must not."""
+  monkeypatch.setattr(
+      requests, 'get', lambda *args, **kwargs: _StreamResponse(403, b'')
+  )
+  _attach_log(caplog)
+  try:
+    with pytest.raises(main.ReportDownloadError) as raised:
+      main.download_report_csv(_SIGNED_URL, credentials=mock.Mock())
+  finally:
+    main.logger.removeHandler(caplog.handler)
+  assert 'SECRETVALUE' not in str(raised.value)
+  assert 'X-Goog-Signature' not in str(raised.value)
+  assert 'HTTP 403' in str(raised.value)
+  assert 'SECRETVALUE' not in caplog.text
+  assert 'X-Goog-Signature' not in caplog.text
+
+
+def test_log_failure_redacts_raise_for_status_traceback(caplog):
+  err = requests.HTTPError(
+      f'403 Client Error: Forbidden for url: {_SIGNED_URL}'
+  )
+  _attach_log(caplog)
+  try:
+    main._log_failure('channel report failed', err)
+  finally:
+    main.logger.removeHandler(caplog.handler)
+  assert 'SECRETVALUE' not in caplog.text
+  assert 'X-Goog-Signature' not in caplog.text
+  assert 'storage.googleapis.com' in caplog.text
+  assert 'report.csv' in caplog.text
+
+
+@mock.patch.object(main, 'publish_batch')
+@mock.patch.object(main, 'upsert_ndjson_to_bq')
+@mock.patch.object(main, 'get_existing_partition_ids', return_value=set())
+def test_channel_download_failure_still_fetches_video(
+    mock_existing, mock_upsert, mock_publish, monkeypatch, caplog
+):
+  """A channel error must not skip query 1830461518."""
+  del mock_existing, mock_publish
+  _env(monkeypatch)
+  video_csv = (_FIXTURES / 'video_report_example.csv').read_text(encoding='utf-8')
+  calls = {'n': 0}
+
+  def download(url, credentials):
+    del url, credentials
+    calls['n'] += 1
+    if calls['n'] == 1:
+      raise requests.HTTPError(
+          f'403 Client Error: Forbidden for url: {_SIGNED_URL}'
+      )
+    return video_csv
+
+  service = _Service([
+      _done('1830460863', '42'),
+      _done('1830461518', '43'),
+  ])
+  _attach_log(caplog)
+  try:
+    with pytest.raises(main.ReportDownloadError, match='channel'):
+      main.run(
+          advertiser_id='6791933647',
+          lookback_days=30,
+          channel_query_id='1830460863',
+          video_query_id='1830461518',
+          bid_manager_service=service,
+          credentials=mock.Mock(),
+          bq_client=mock.Mock(),
+          today=datetime.date(2026, 1, 15),
+          download_fn=download,
+      )
+  finally:
+    main.logger.removeHandler(caplog.handler)
+  assert calls['n'] == 2
+  assert service.query_api.report_api.calls == 2
+  mock_upsert.assert_called_once()
+  assert mock_upsert.call_args.kwargs['table_name'] == 'dv360_report_video'
+  assert 'SECRETVALUE' not in caplog.text
+  assert 'X-Goog-Signature' not in caplog.text

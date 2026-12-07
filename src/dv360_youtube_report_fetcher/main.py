@@ -24,7 +24,9 @@ import datetime
 import io
 import json
 import os
+import re
 import time
+import traceback
 import urllib.parse
 from typing import Any, Callable, Optional
 
@@ -83,23 +85,84 @@ def _redact_url(url: str) -> str:
   return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
 
 
+def _redact_text(text: str) -> str:
+  """Strips query strings from URLs so signed GCS links are not logged."""
+  if not text:
+    return text
+
+  def _replace(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    trimmed = raw.rstrip(').,;\'"')
+    return _redact_url(trimmed) + raw[len(trimmed):]
+
+  return re.sub(r'https?://[^\s<>]+', _replace, text)
+
+
+class ReportDownloadError(Exception):
+  """Download failure whose message never contains a signed URL."""
+
+
+def _log_failure(message: str, err: BaseException) -> None:
+  """Logs an exception with signed URLs removed from the message and traceback.
+
+  ``logger.exception`` and ``exc_info=True`` print ``raise_for_status`` text,
+  which includes the full ``googleCloudStoragePath`` query string. Format the
+  traceback ourselves and redact it first.
+  """
+  buffer = io.StringIO()
+  traceback.print_exception(type(err), err, err.__traceback__, file=buffer)
+  logger.error('%s\n%s', _redact_text(message), _redact_text(buffer.getvalue()))
+
+
 def download_report_csv(
     url: str,
-    credentials: Any,
+    credentials: Any = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> str:
-  """Downloads a Bid Manager CSV. The signed query string is not logged."""
-  import google.auth.transport.requests  # pylint: disable=import-outside-toplevel
+  """Downloads a Bid Manager CSV with a plain GET.
 
-  logger.info('Downloading Bid Manager CSV from %s', _redact_url(url))
-  session = google.auth.transport.requests.AuthorizedSession(credentials)
+  ``googleCloudStoragePath`` is a signed URL. Sending it through
+  ``AuthorizedSession`` adds an Authorization header and Cloud Storage returns
+  403. The same URL succeeds with no identity header. ``credentials`` is
+  accepted so callers stay compatible and is not sent.
+
+  Args:
+      url: Signed Cloud Storage URL from the DONE report.
+      credentials: Unused. Kept so existing call sites do not change.
+      sleep_fn: Sleep used between retries of transient HTTP statuses.
+
+  Returns:
+      The CSV text.
+  """
+  del credentials
+  import requests  # pylint: disable=import-outside-toplevel
+
+  redacted = _redact_url(url)
+  logger.info('Downloading Bid Manager CSV from %s', redacted)
 
   def _get() -> str:
-    response = session.get(url, timeout=180)
-    if response.status_code in {429, 500, 502, 503, 504}:
-      raise TransientHttpError(response.status_code)
-    response.raise_for_status()
-    return response.text
+    try:
+      response = requests.get(url, timeout=180, stream=True)
+    except requests.RequestException as exc:
+      raise ReportDownloadError(
+          f'Bid Manager CSV download failed for {redacted}: {_redact_text(str(exc))}'
+      ) from None
+    try:
+      if response.status_code in {429, 500, 502, 503, 504}:
+        raise TransientHttpError(response.status_code)
+      if response.status_code >= 400:
+        # Do not call raise_for_status(): its message embeds the signed URL.
+        raise ReportDownloadError(
+            'Bid Manager CSV download failed with HTTP'
+            f' {response.status_code} from {redacted}'
+        )
+      chunks: list[bytes] = []
+      for chunk in response.iter_content(chunk_size=1024 * 1024):
+        if chunk:
+          chunks.append(chunk)
+    finally:
+      response.close()
+    return b''.join(chunks).decode('utf-8-sig')
 
   return execute_with_backoff(_get, sleep_fn=sleep_fn, logger=logger)
 
@@ -403,6 +466,7 @@ def run(
     bq_client = bigquery.Client(project=os.environ.get('GOOGLE_CLOUD_PROJECT'))
 
   counts = {'channel_rows': 0, 'video_rows': 0}
+  failed: list[str] = []
   for kind, configured_id, table_name, key_columns, id_field, topic_env in (
       (
           'channel',
@@ -421,20 +485,36 @@ def run(
           'VID_EXCL_YOUTUBE_VIDEO_PUBSUB_TOPIC',
       ),
   ):
-    _, records = fetch_kind(
-        service=bid_manager_service,
-        credentials=credentials,
-        kind=kind,
-        advertiser_id=advertiser_id,
-        lookback_days=lookback_days,
-        configured_query_id=configured_id,
-        create_queries=create_queries,
-        force_run=force_run,
-        today=today,
-        updated_at=updated_at,
-        sleep_fn=sleep_fn,
-        download_fn=download_fn,
-    )
+    try:
+      _, records = fetch_kind(
+          service=bid_manager_service,
+          credentials=credentials,
+          kind=kind,
+          advertiser_id=advertiser_id,
+          lookback_days=lookback_days,
+          configured_query_id=configured_id,
+          create_queries=create_queries,
+          force_run=force_run,
+          today=today,
+          updated_at=updated_at,
+          sleep_fn=sleep_fn,
+          download_fn=download_fn,
+      )
+    except Exception as err:  # pylint: disable=broad-except
+      # A channel failure must not skip the placement query, or the reverse.
+      safe = ReportDownloadError(_redact_text(str(err)))
+      _log_failure(
+          f'[{advertiser_id}] {kind} report failed: {safe}',
+          err,
+      )
+      telemetry.log_step(
+          step=f'{kind.upper()}_FAILED',
+          status='FAILED',
+          error=safe,
+          metadata={'query_id': configured_id},
+      )
+      failed.append(kind)
+      continue
     telemetry.log_step(
         step=f'PARSE_{kind.upper()}_CSV',
         records_out=len(records),
@@ -483,9 +563,16 @@ def run(
 
   telemetry.log_step(
       step='COMPLETE',
+      status='FAILED' if failed else 'SUCCESS',
       records_out=counts['channel_rows'] + counts['video_rows'],
-      metadata=counts,
+      metadata={**counts, 'failed_kinds': failed},
   )
+  if failed:
+    raise ReportDownloadError(
+        'DV360 YouTube report fetch failed for: '
+        + ', '.join(failed)
+        + '. The other report was still attempted.'
+    )
   return counts
 
 
@@ -528,10 +615,9 @@ def main(cloud_event: Any) -> None:
         telemetry=telemetry,
     )
   except Exception as err:  # pylint: disable=broad-except
-    logger.error(
-        '[%s] DV360 YouTube report fetch failed: %s',
-        advertiser_id,
+    safe = ReportDownloadError(_redact_text(str(err)))
+    _log_failure(
+        f'[{advertiser_id}] DV360 YouTube report fetch failed: {safe}',
         err,
-        exc_info=True,
     )
-    telemetry.log_step(step='ERROR', status='FAILED', error=err)
+    telemetry.log_step(step='ERROR', status='FAILED', error=safe)
