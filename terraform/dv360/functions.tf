@@ -92,7 +92,7 @@ data "archive_file" "yt_channel_fetcher" {
     filename = "main.py"
   }
   source {
-    content  = "${local.common_requirements}\n${file("${path.module}/../../src/yt_channel_fetcher/requirements.txt")}\n"
+    content  = "${local.common_requirements}\n${file("${path.module}/../../src/yt_channel_fetcher/requirements.txt")}\ngoogle-cloud-secret-manager==2.24.0\n"
     filename = "requirements.txt"
   }
   dynamic "source" {
@@ -112,7 +112,7 @@ data "archive_file" "yt_video_fetcher" {
     filename = "main.py"
   }
   source {
-    content  = "${local.common_requirements}\n${file("${path.module}/../../src/yt_video_fetcher/requirements.txt")}\n"
+    content  = "${local.common_requirements}\n${file("${path.module}/../../src/yt_video_fetcher/requirements.txt")}\ngoogle-cloud-secret-manager==2.24.0\n"
     filename = "requirements.txt"
   }
   dynamic "source" {
@@ -315,13 +315,19 @@ resource "google_cloudfunctions2_function" "yt_channel_fetcher" {
     timeout_seconds                  = 540
     available_cpu                    = "1"
     max_instance_request_concurrency = 1
-    environment_variables = {
-      GOOGLE_CLOUD_PROJECT      = var.project_id
-      VID_EXCL_BIGQUERY_DATASET = google_bigquery_dataset.dv360.dataset_id
-      VET_BIGQUERY_SOURCE_TABLE = google_bigquery_table.report_channel.table_id
-      VET_BIGQUERY_TARGET_TABLE = google_bigquery_table.youtube_channel.table_id
-      VET_SOURCE_ID_COLUMN      = "advertiser_id"
-    }
+    environment_variables = merge(
+      {
+        GOOGLE_CLOUD_PROJECT      = var.project_id
+        VID_EXCL_BIGQUERY_DATASET = google_bigquery_dataset.dv360.dataset_id
+        VET_BIGQUERY_SOURCE_TABLE = google_bigquery_table.report_channel.table_id
+        VET_BIGQUERY_TARGET_TABLE = google_bigquery_table.youtube_channel.table_id
+        VET_SOURCE_ID_COLUMN      = "advertiser_id"
+        VET_KEYWORD_MATCH_TOPIC   = google_pubsub_topic.keyword_match.name
+      },
+      var.youtube_api_key_secret_id == "" ? {} : {
+        YOUTUBE_API_KEY_SECRET = var.youtube_api_key_secret_id
+      }
+    )
     ingress_settings               = "ALLOW_INTERNAL_ONLY"
     service_account_email          = google_service_account.dv360.email
     all_traffic_on_latest_revision = true
@@ -364,13 +370,19 @@ resource "google_cloudfunctions2_function" "yt_video_fetcher" {
     timeout_seconds                  = 540
     available_cpu                    = "1"
     max_instance_request_concurrency = 1
-    environment_variables = {
-      GOOGLE_CLOUD_PROJECT      = var.project_id
-      VID_EXCL_BIGQUERY_DATASET = google_bigquery_dataset.dv360.dataset_id
-      VET_BIGQUERY_SOURCE_TABLE = google_bigquery_table.report_video.table_id
-      VET_BIGQUERY_TARGET_TABLE = google_bigquery_table.youtube_video.table_id
-      VET_SOURCE_ID_COLUMN      = "advertiser_id"
-    }
+    environment_variables = merge(
+      {
+        GOOGLE_CLOUD_PROJECT      = var.project_id
+        VID_EXCL_BIGQUERY_DATASET = google_bigquery_dataset.dv360.dataset_id
+        VET_BIGQUERY_SOURCE_TABLE = google_bigquery_table.report_video.table_id
+        VET_BIGQUERY_TARGET_TABLE = google_bigquery_table.youtube_video.table_id
+        VET_SOURCE_ID_COLUMN      = "advertiser_id"
+        VET_KEYWORD_MATCH_TOPIC   = google_pubsub_topic.keyword_match.name
+      },
+      var.youtube_api_key_secret_id == "" ? {} : {
+        YOUTUBE_API_KEY_SECRET = var.youtube_api_key_secret_id
+      }
+    )
     ingress_settings               = "ALLOW_INTERNAL_ONLY"
     service_account_email          = google_service_account.dv360.email
     all_traffic_on_latest_revision = true
@@ -408,6 +420,7 @@ resource "google_cloud_run_service_iam_member" "invoker" {
     exclusions = google_cloudfunctions2_function.exclusions_fetcher.name
     channel    = google_cloudfunctions2_function.yt_channel_fetcher.name
     video      = google_cloudfunctions2_function.yt_video_fetcher.name
+    keyword    = google_cloudfunctions2_function.keyword_matcher.name
   }
   project  = var.project_id
   location = var.region

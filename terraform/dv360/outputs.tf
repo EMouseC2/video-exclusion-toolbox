@@ -25,9 +25,11 @@ output "advertiser_topic" {
 output "looker_views" {
   description = "Views to bind in Looker Studio. See docs/dv360.md for the Ads column mapping. cost_micros is not present."
   value = {
-    videos          = "DV360AndYouTube"
-    channels        = "DV360AndChannels"
-    youtube_channel = "YouTubeChannel"
-    youtube_video   = "YouTubeVideo"
+    videos              = "DV360AndYouTube"
+    channels            = "DV360AndChannels"
+    youtube_channel     = "YouTubeChannel"
+    youtube_video       = "YouTubeVideo"
+    videos_to_exclude   = "VideosToExclude"
+    channels_to_exclude = "ChannelsToExclude"
   }
 }

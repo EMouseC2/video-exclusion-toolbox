@@ -316,6 +316,24 @@ def test_build_youtube_service_requests_readonly_scope(
   assert service is mock_build.return_value
 
 
+@mock.patch.object(main.discovery, 'build')
+@mock.patch.object(main.google.auth, 'default')
+def test_build_youtube_service_uses_api_key_without_adc(
+    mock_auth_default, mock_build, monkeypatch
+):
+  """An API key skips ADC. Service accounts cannot call the YouTube Data API."""
+  monkeypatch.setenv('YOUTUBE_API_KEY', 'not-a-real-youtube-key')
+  monkeypatch.delenv('YOUTUBE_API_KEY_SECRET', raising=False)
+  main._build_youtube_service()  # pylint: disable=protected-access
+  mock_auth_default.assert_not_called()
+  mock_build.assert_called_once_with(
+      'youtube',
+      'v3',
+      developerKey='not-a-real-youtube-key',
+      cache_discovery=False,
+  )
+
+
 def test_fetch_video_metadata_from_youtube_handles_null_statistics():
   """Tests graceful fallback when statistics or contentDetails are null."""
   mock_youtube = mock.MagicMock()

@@ -21,3 +21,20 @@ resource "google_secret_manager_secret" "dv360_sa_key" {
   }
   depends_on = [google_project_service.dv360]
 }
+
+resource "google_secret_manager_secret" "youtube_api_key" {
+  count     = var.youtube_api_key_secret_id == "" ? 0 : 1
+  secret_id = var.youtube_api_key_secret_id
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.dv360]
+}
+
+resource "google_secret_manager_secret_iam_member" "youtube_api_key" {
+  count     = var.youtube_api_key_secret_id == "" ? 0 : 1
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.youtube_api_key[0].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.dv360.email}"
+}

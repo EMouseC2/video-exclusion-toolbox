@@ -467,6 +467,39 @@ def test_get_unprocessed_channel_ids_advertiser_column(mock_bq_client_cls):
   assert 'customer_id = @customer_id' not in query_arg
 
 
+@mock.patch.object(main, 'publish_batch', autospec=True)
+@mock.patch.object(main, 'KEYWORD_MATCH_TOPIC', 'vet-dv360-keyword-match')
+@mock.patch.object(main, 'upsert_ndjson_to_bq')
+@mock.patch.object(main, 'fetch_channel_metadata_from_youtube')
+@mock.patch.object(main, '_build_youtube_service')
+@mock.patch.object(main, 'get_unprocessed_channel_ids')
+@mock.patch.object(main.bigquery, 'Client')
+def test_run_publishes_keyword_match_after_metadata(
+    mock_bq_client_cls,
+    mock_get_unprocessed,
+    mock_build_yt,
+    mock_fetch_yt,
+    mock_upsert_bq,
+    mock_publish_batch,
+):
+  """DV360 sets VET_KEYWORD_MATCH_TOPIC so new metadata refreshes the candidate list."""
+  del mock_bq_client_cls, mock_build_yt, mock_upsert_bq
+  mock_get_unprocessed.return_value = ['UC_channel_1']
+  mock_fetch_yt.return_value = [{
+      'channel_id': 'UC_channel_1',
+      'title': 'Example',
+      'datetime_updated': '2026-01-15T00:00:00Z',
+  }]
+  main.run(date_partition='2026-01-15', customer_id='6791933647')
+  mock_publish_batch.assert_called_once()
+  assert mock_publish_batch.call_args.kwargs['topic_id'] == (
+      'vet-dv360-keyword-match'
+  )
+  assert mock_publish_batch.call_args.kwargs['messages'] == [
+      {'ack_keyword_set_change': False}
+  ]
+
+
 def test_get_unprocessed_channel_ids_rejects_unsafe_column():
   with pytest.raises(ValueError):
     main.get_unprocessed_channel_ids(

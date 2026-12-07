@@ -43,6 +43,7 @@ resource "google_pubsub_topic_iam_member" "dv360_publisher" {
     advertiser = google_pubsub_topic.advertiser.name
     channel    = google_pubsub_topic.youtube_channel.name
     video      = google_pubsub_topic.youtube_video.name
+    keyword    = google_pubsub_topic.keyword_match.name
   }
   project = var.project_id
   topic   = each.value
@@ -56,6 +57,13 @@ resource "google_service_account_iam_member" "eventarc_token_creator" {
   service_account_id = google_service_account.dv360.name
   role               = "roles/iam.serviceAccountTokenCreator"
   member             = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-eventarc.iam.gserviceaccount.com"
+}
+
+# Pub/Sub push subscriptions mint an OIDC token as the runtime service account.
+resource "google_service_account_iam_member" "pubsub_token_creator" {
+  service_account_id = google_service_account.dv360.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
 resource "google_service_account_iam_member" "gcf_act_as" {
@@ -73,7 +81,9 @@ resource "time_sleep" "after_iam" {
     google_bigquery_dataset_iam_member.dv360_data_editor,
     google_pubsub_topic_iam_member.dv360_publisher,
     google_service_account_iam_member.eventarc_token_creator,
+    google_service_account_iam_member.pubsub_token_creator,
     google_service_account_iam_member.gcf_act_as,
+    google_secret_manager_secret_iam_member.youtube_api_key,
   ]
   create_duration = "60s"
 }

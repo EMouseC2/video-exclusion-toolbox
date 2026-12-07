@@ -42,6 +42,9 @@ SOURCE_TABLE_NAME = os.environ.get(
 )
 TARGET_TABLE_NAME = os.environ.get('VET_BIGQUERY_TARGET_TABLE', 'youtube_video')
 DOWNSTREAM_TOPIC = os.environ.get('VID_EXCL_THUMBNAILS_PUBSUB_TOPIC')
+# Set by the DV360 module so a successful metadata write asks the keyword
+# matcher to refresh VideosToExclude / ChannelsToExclude. Unset on the Ads path.
+KEYWORD_MATCH_TOPIC = os.environ.get('VET_KEYWORD_MATCH_TOPIC', '').strip() or None
 
 # Maximum number of videos per YouTube API request (YouTube API limit is 50)
 CHUNK_SIZE = 50
@@ -59,10 +62,25 @@ MESSAGE_SCHEMA = {
 
 
 def _build_youtube_service() -> Any:
-  """Builds and returns an authorized YouTube Data API v3 service client."""
-  credentials, _ = google.auth.default(
-      scopes=['https://www.googleapis.com/auth/youtube.readonly']
-  )
+  """Builds a YouTube Data API v3 client for public metadata reads.
+
+  Uses an API key when ``YOUTUBE_API_KEY`` or ``YOUTUBE_API_KEY_SECRET`` is
+  set. Otherwise uses application-default credentials with the
+  ``youtube.readonly`` scope. Service accounts are not accepted by the YouTube
+  Data API, so the DV360 runtime should set the key secret.
+  """
+  from vet_common.youtube import YOUTUBE_READONLY_SCOPE  # pylint: disable=import-outside-toplevel
+  from vet_common.youtube import youtube_api_key  # pylint: disable=import-outside-toplevel
+
+  api_key = youtube_api_key()
+  if api_key:
+    return discovery.build(
+        'youtube',
+        'v3',
+        developerKey=api_key,
+        cache_discovery=False,
+    )
+  credentials, _ = google.auth.default(scopes=[YOUTUBE_READONLY_SCOPE])
   return discovery.build(
       'youtube',
       'v3',
@@ -366,6 +384,20 @@ def run(
         step='PUBLISH_DOWNSTREAM',
         records_in=len(records),
         records_out=len(records),
+    )
+
+  if KEYWORD_MATCH_TOPIC and records:
+    publish_batch(
+        project_id=GOOGLE_CLOUD_PROJECT,
+        topic_id=KEYWORD_MATCH_TOPIC,
+        messages=[{'ack_keyword_set_change': False}],
+        logger=logger,
+    )
+    telemetry.log_step(
+        step='PUBLISH_KEYWORD_MATCH',
+        records_in=len(records),
+        records_out=1,
+        metadata={'topic': KEYWORD_MATCH_TOPIC},
     )
 
   logger.info(

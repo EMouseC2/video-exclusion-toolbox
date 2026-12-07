@@ -36,7 +36,7 @@ variable "dv360_advertiser_ids" {
 variable "dv360_lookback_days" {
   type        = number
   description = "Default lookback window in days for queries.run and for sheet rows that omit a lookback."
-  default     = 30
+  default     = 7
 }
 
 variable "dv360_channel_query_id" {
@@ -77,6 +77,80 @@ variable "scheduler_cron" {
 
 variable "scheduler_timezone" {
   type        = string
-  description = "Cloud Scheduler timezone."
-  default     = "Etc/UTC"
+  description = "Cloud Scheduler timezone for the advertiser dispatch and the keyword matcher."
+  default     = "Europe/Istanbul"
+}
+
+variable "keyword_matcher_cron" {
+  type        = string
+  description = "Cloud Scheduler cron for the keyword matcher. Default is 06:30, half an hour after the advertiser dispatch, in scheduler_timezone."
+  default     = "30 6 * * *"
+}
+
+variable "exclusion_keywords" {
+  type        = list(string)
+  description = "Exclusion keywords used when exclusion_keywords_sheet_id is empty. Seeded into exclusion_keywords and passed as VET_EXCLUSION_KEYWORDS. Replace this starter list."
+  default = [
+    "toy unboxing",
+    "nursery rhyme",
+    "kids song",
+    "prank video",
+    "asmr eating",
+    "clickbait",
+    "get rich quick",
+    "crypto giveaway",
+  ]
+}
+
+variable "exclusion_keywords_sheet_id" {
+  type        = string
+  description = "Optional Google Sheet id whose exclusion_keywords!A:A range replaces exclusion_keywords. Empty keeps the Terraform list and needs no Sheet."
+  default     = ""
+}
+
+variable "exclusion_keywords_sheet_range" {
+  type        = string
+  description = "Sheet range used only when exclusion_keywords_sheet_id is set. The first row is a header."
+  default     = "exclusion_keywords!A:A"
+}
+
+variable "detection_policy_action" {
+  type        = string
+  description = "Action the seeded detection_policy row applies to keyword matches. VideosToExclude and ChannelsToExclude keep rows whose winning action is exclude."
+  default     = "exclude"
+
+  validation {
+    condition     = contains(["exclude", "shadow", "review", "ignore"], var.detection_policy_action)
+    error_message = "detection_policy_action must be exclude, shadow, review, or ignore."
+  }
+}
+
+variable "detection_policy_priority" {
+  type        = number
+  description = "Priority of the seeded keyword policy. The highest enabled priority wins."
+  default     = 100
+}
+
+variable "detection_policy_enabled" {
+  type        = bool
+  description = "Whether the seeded keyword policy starts enabled."
+  default     = true
+}
+
+variable "keyword_min_retention_ratio" {
+  type        = number
+  description = "Keyword matcher circuit breaker. Minimum fraction of the previous run's detections the shared keywords must still yield."
+  default     = 0.9
+}
+
+variable "keyword_min_keyword_retention_ratio" {
+  type        = number
+  description = "Keyword matcher circuit breaker. Minimum fraction of the previous keyword set that must still be present."
+  default     = 0.9
+}
+
+variable "youtube_api_key_secret_id" {
+  type        = string
+  description = "Optional Secret Manager secret id for a YouTube Data API key. Empty uses runtime ADC with the youtube.readonly scope. The YouTube Data API rejects service-account tokens, so set this for the DV360 runtime SA."
+  default     = ""
 }

@@ -94,15 +94,51 @@ def _get_bigquery_client() -> bigquery.Client:
   return bigquery.Client(project=GOOGLE_CLOUD_PROJECT, credentials=credentials)
 
 
-def _load_keywords(client: bigquery.Client) -> list[str]:
-  """Reads the exclusion keywords from the sheet-backed external table.
+def keywords_from_env(raw: Optional[str] = None) -> Optional[list[str]]:
+  """Parses ``VET_EXCLUSION_KEYWORDS`` when it is set.
+
+  A non-empty value replaces the BigQuery keyword table for this run, which is
+  how the DV360 module supplies keywords without a config Sheet. Newline
+  separated. A JSON list is also accepted. Empty or unset returns None so the
+  caller reads the table (the Google Ads sheet-backed table).
 
   Args:
-      client: The BigQuery client.
+      raw: Override for tests. Defaults to the environment variable.
 
   Returns:
-      Keywords exactly as they appear in the sheet.
+      The keyword strings, or None when the environment does not set them.
   """
+  if raw is None:
+    raw = os.environ.get('VET_EXCLUSION_KEYWORDS', '')
+  text = (raw or '').strip()
+  if not text:
+    return None
+  if text.startswith('['):
+    import json  # pylint: disable=import-outside-toplevel
+
+    parsed = json.loads(text)
+    if not isinstance(parsed, list):
+      raise ValueError('VET_EXCLUSION_KEYWORDS JSON value must be a list.')
+    return [str(item).strip() for item in parsed if str(item).strip()]
+  return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _load_keywords(client: bigquery.Client) -> list[str]:
+  """Reads exclusion keywords from the environment or the keyword table.
+
+  Args:
+      client: The BigQuery client. Unused when keywords come from the
+        environment.
+
+  Returns:
+      Keywords exactly as configured.
+  """
+  from_env = keywords_from_env()
+  if from_env is not None:
+    logger.info(
+        'Read %d exclusion keywords from VET_EXCLUSION_KEYWORDS.', len(from_env)
+    )
+    return from_env
   table = sql.qualified_table(GOOGLE_CLOUD_PROJECT, BQ_DATASET, KEYWORD_TABLE)
   rows = client.query(f'SELECT keyword FROM {table}').result()
   keywords = [row['keyword'] for row in rows if row['keyword'] is not None]

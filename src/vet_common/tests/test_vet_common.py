@@ -41,6 +41,7 @@ from vet_common.ids import sanitize_gads_id
 from vet_common.logging import get_service_logger
 from vet_common.logging import PipelineTelemetryContext
 from vet_common.pubsub import publish_batch
+from vet_common.youtube import youtube_api_key
 
 
 class MockCloudEvent:
@@ -80,6 +81,28 @@ def test_resolve_source_id_column_rejects_sql(monkeypatch):
   monkeypatch.setenv('VET_SOURCE_ID_COLUMN', 'customer_id; DROP TABLE t')
   with pytest.raises(ValueError):
     resolve_source_id_column()
+
+
+def test_youtube_api_key_from_secret_is_not_logged(caplog):
+  secret = 'ya29-not-a-real-youtube-api-key'
+  client = mock.Mock()
+  client.access_secret_version.return_value.payload.data = secret.encode('utf-8')
+  with caplog.at_level(logging.DEBUG):
+    loaded = youtube_api_key(
+        raw_key='',
+        secret_id='youtube-data-api-key',
+        project_id='example-project',
+        secret_client=client,
+    )
+  assert loaded == secret
+  assert secret not in caplog.text
+  client.access_secret_version.assert_called_once_with(
+      name='projects/example-project/secrets/youtube-data-api-key/versions/latest'
+  )
+
+
+def test_youtube_api_key_absent_uses_adc_path():
+  assert youtube_api_key(raw_key='', secret_id='') == ''
 
 
 def test_entity_id_from_message_keeps_ads_customer_id_first():
