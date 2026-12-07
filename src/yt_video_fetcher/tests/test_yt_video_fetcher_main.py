@@ -593,3 +593,28 @@ def test_main_cloudevent_runtime_error_returns_500(mock_run):
   res, status = main.main(event)
   assert status == 500
   assert 'Internal Server Error' in res
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_get_unprocessed_video_ids_advertiser_column(mock_bq_client_cls):
+  """DV360 source tables filter on advertiser_id instead of customer_id."""
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  mock_query_job.result.return_value = []
+
+  main.get_unprocessed_video_ids(
+      bq_client=mock_client,
+      project_id='test-project',
+      dataset_id='video_exclusion_toolbox_dv360',
+      source_table='dv360_report_video',
+      target_table='youtube_video',
+      date_partition='2026-01-15',
+      customer_id='6791933647',
+      id_column='advertiser_id',
+  )
+  query_arg = mock_client.query.call_args[0][0]
+  assert 'dv360_report_video' in query_arg
+  assert 'advertiser_id = @advertiser_id' in query_arg
+  assert 'customer_id = @customer_id' not in query_arg

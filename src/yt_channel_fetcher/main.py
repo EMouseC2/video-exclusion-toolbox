@@ -27,6 +27,8 @@ from googleapiclient import discovery
 from googleapiclient import errors as googleapiclient_errors
 from vet_common.bq import upsert_ndjson_to_bq
 from vet_common.events import parse_pubsub_cloudevent
+from vet_common.ids import entity_id_from_message
+from vet_common.ids import resolve_source_id_column
 from vet_common.logging import PipelineTelemetryContext, get_service_logger
 
 logger = get_service_logger()
@@ -77,13 +79,19 @@ def get_unprocessed_channel_ids(
     target_table: str,
     date_partition: Optional[str] = None,
     customer_id: Optional[str] = None,
+    id_column: Optional[str] = None,
 ) -> list[str]:
   """Queries BigQuery for channel IDs present in source placements missing in target metadata table.
 
   Supports flexible date_partition: if provided and not 'all', prunes the source
   table to the specific date partition. If omitted or 'all', scans across all
   historical source placements.
+
+  The account filter column defaults to ``customer_id`` (Google Ads). Set
+  ``VET_SOURCE_ID_COLUMN`` (or pass ``id_column``) to ``advertiser_id`` when
+  ``source_table`` is a DV360 report table.
   """
+  resolved_id_column = resolve_source_id_column(id_column)
   where_clauses = [
       'channel_id IS NOT NULL',
       'TRIM(channel_id) != ""',
@@ -99,9 +107,13 @@ def get_unprocessed_channel_ids(
     )
 
   if customer_id and str(customer_id).lower() != 'all':
-    where_clauses.append('customer_id = @customer_id')
+    where_clauses.append(
+        f'{resolved_id_column} = @{resolved_id_column}'
+    )
     query_params.append(
-        bigquery.ScalarQueryParameter('customer_id', 'STRING', str(customer_id))
+        bigquery.ScalarQueryParameter(
+            resolved_id_column, 'STRING', str(customer_id)
+        )
     )
 
   where_sql = ' AND '.join(where_clauses)
@@ -266,6 +278,7 @@ def run(
       target_table=TARGET_TABLE_NAME,
       date_partition=date_partition,
       customer_id=customer_id,
+      id_column=resolve_source_id_column(),
   )
 
   telemetry.log_step(
@@ -386,7 +399,7 @@ def main(cloud_event: cloudevents.http.CloudEvent) -> tuple[str, int]:
     return 'Invalid message schema', 400
 
   date_partition = data['date_partition']
-  customer_id = data.get('customer_id')
+  customer_id = entity_id_from_message(data, resolve_source_id_column())
   run_id = data.get('run_id') or event_id
   telemetry.set_customer_id(customer_id)
 

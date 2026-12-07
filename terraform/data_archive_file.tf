@@ -57,11 +57,12 @@ data "archive_file" "google_ads_exclusions_fetcher" {
   type        = "zip"
   output_path = ".temp/google-ads-exclusions-fetcher.zip"
   source {
-    content  = file("../src/google-ads-exclusions-fetcher/main.py")
+    # Directory is src/google_ads_exclusions, not src/google-ads-exclusions-fetcher.
+    content  = file("../src/google_ads_exclusions/main.py")
     filename = "main.py"
   }
   source {
-    content  = file("../src/google-ads-exclusions-fetcher/requirements.txt")
+    content  = file("../src/google_ads_exclusions/requirements.txt")
     filename = "requirements.txt"
   }
   depends_on = [resource.google_project_iam_member.storage_object_admin]

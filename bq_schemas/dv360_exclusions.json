@@ -1,0 +1,44 @@
+[
+  {
+    "name": "advertiser_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "DV360 advertiser ID."
+  },
+  {
+    "name": "exclusion_type",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "YOUTUBE_CHANNEL or YOUTUBE_VIDEO."
+  },
+  {
+    "name": "entity_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "YouTube channel id or video id from the assigned targeting option."
+  },
+  {
+    "name": "negative",
+    "type": "BOOL",
+    "mode": "NULLABLE",
+    "description": "True when the assigned option is an exclusion. Phase 1 stores only negative options."
+  },
+  {
+    "name": "assigned_targeting_option_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "DV360 assigned targeting option id. Unique per advertiser and targeting type."
+  },
+  {
+    "name": "inheritance",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "DV360 inheritance status of the assigned option."
+  },
+  {
+    "name": "datetime_updated",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "When this exclusion snapshot was read. The fetcher does not write exclusions back to DV360."
+  }
+]

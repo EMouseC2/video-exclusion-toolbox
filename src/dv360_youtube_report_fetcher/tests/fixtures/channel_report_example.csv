@@ -1,0 +1,11 @@
+# EXAMPLE DATA — synthetic, not a real advertiser export
+Advertiser Currency,Placement (All YouTube Channels),Placement Name (All YouTube Channels),Impressions,Clicks,Revenue (Advertiser Currency),TrueView: Views
+TRY,www.youtube.com/channel/UC1111111111111111111111,Example Channel One,"1,234",12,"₺56.78",100
+TRY,https://www.youtube.com/channel/UC2222222222222222222222,Example Channel Two,10,1,2.50,3
+TRY,,Missing Channel,5,0,0,0
+TRY,youtube.com,Unattributed aggregate,9,1,1.25,2
+
+Report Time: 2026/01/15 06:00 GMT
+Date Range: 2025/12/16 to 2026/01/15
+Group By: Advertiser Currency
+MRC Accredited Metrics

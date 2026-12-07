@@ -35,6 +35,8 @@ from vet_common.dates import get_lookback_date_range
 from vet_common.events import parse_pubsub_cloudevent
 from vet_common.gads import DEFAULT_GOOGLE_ADS_API_VERSION
 from vet_common.gads import get_google_ads_client_version
+from vet_common.ids import entity_id_from_message
+from vet_common.ids import resolve_source_id_column
 from vet_common.ids import sanitize_gads_id
 from vet_common.logging import get_service_logger
 from vet_common.logging import PipelineTelemetryContext
@@ -66,6 +68,25 @@ def test_sanitize_gads_id_various_formats_returns_sanitized_string(
 ):
   """Test sanitizing Google Ads customer and login IDs."""
   assert sanitize_gads_id(raw_id) == expected
+
+
+def test_resolve_source_id_column_defaults_to_customer_id(monkeypatch):
+  monkeypatch.delenv('VET_SOURCE_ID_COLUMN', raising=False)
+  assert resolve_source_id_column() == 'customer_id'
+  assert resolve_source_id_column('advertiser_id') == 'advertiser_id'
+
+
+def test_resolve_source_id_column_rejects_sql(monkeypatch):
+  monkeypatch.setenv('VET_SOURCE_ID_COLUMN', 'customer_id; DROP TABLE t')
+  with pytest.raises(ValueError):
+    resolve_source_id_column()
+
+
+def test_entity_id_from_message_keeps_ads_customer_id_first():
+  payload = {'customer_id': '123', 'advertiser_id': '999'}
+  assert entity_id_from_message(payload, 'customer_id') == '123'
+  assert entity_id_from_message(payload, 'advertiser_id') == '999'
+  assert entity_id_from_message({'advertiser_id': '999'}, 'customer_id') == '999'
 
 
 def test_get_service_logger_local_test_returns_service_named_logger():
