@@ -528,7 +528,7 @@ def _upsert_video_records(
   """Writes one batch of video rows and releases the buffer."""
   buffer = io.BytesIO()
   for record in records:
-    buffer.write(json.dumps(record).encode('utf-8'))
+    buffer.write(json.dumps(record, ensure_ascii=False).encode('utf-8'))
     buffer.write(b'\n')
   buffer.seek(0)
   upsert_ndjson_to_bq(

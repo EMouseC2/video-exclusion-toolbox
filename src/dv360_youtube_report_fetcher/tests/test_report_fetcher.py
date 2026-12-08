@@ -434,3 +434,15 @@ def test_channel_download_failure_still_fetches_video(
   assert mock_upsert.call_args.kwargs['table_name'] == 'dv360_report_video'
   assert 'SECRETVALUE' not in caplog.text
   assert 'X-Goog-Signature' not in caplog.text
+
+
+def test_report_ndjson_keeps_emoji_and_styled_letters():
+  buffer = main._records_to_buffer([{
+      'channel_name': '🤣 𝓪',
+      'channel_url': 'www.youtube.com/channel/UC1',
+  }])
+  text = buffer.read().decode('utf-8')
+  assert '🤣' in text
+  assert '𝓪' in text
+  assert '\\ud83e' not in text
+  assert '\\ud835' not in text

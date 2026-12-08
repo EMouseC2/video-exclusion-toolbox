@@ -287,7 +287,7 @@ def resolve_done_report(
 def _records_to_buffer(records: list[dict[str, Any]]) -> io.BytesIO:
   buffer = io.BytesIO()
   for record in records:
-    buffer.write(json.dumps(record).encode('utf-8'))
+    buffer.write(json.dumps(record, ensure_ascii=False).encode('utf-8'))
     buffer.write(b'\n')
   buffer.seek(0)
   return buffer

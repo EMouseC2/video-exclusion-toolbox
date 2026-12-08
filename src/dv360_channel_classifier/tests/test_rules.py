@@ -313,6 +313,79 @@ def test_probe_does_not_follow_redirect_and_tries_get_after_head():
   assert rules.interpret_shorts_response(status, location, body) == 'video'
 
 
+def test_ssl_and_timeout_retry_then_fall_back():
+  import ssl
+
+  slept = []
+
+  def fetch(_video_id):
+    fetch.n += 1
+    raise ssl.SSLError('handshake timed out')
+
+  fetch.n = 0
+  kind = rules.check_shorts_url(
+      'abcdefghijk', fetch, retries=3, sleep=slept.append, backoff=0.5
+  )
+  assert kind == 'fallback'
+  assert fetch.n == 3
+  assert slept == [0.5, 1.0]
+
+
+def test_one_video_error_does_not_drop_the_next():
+  def fetch(video_id):
+    if video_id == 'badvideo000':
+      raise TimeoutError('read timed out')
+    return 200, '', '<html></html>'
+
+  samples = rules.classify_videos(
+      [
+          {'video_id': 'badvideo000', 'duration': 20},
+          {'video_id': 'goodvideo00', 'duration': 20},
+      ],
+      fetch=fetch,
+      workers=1,
+      retries=1,
+      sleep=lambda _seconds: None,
+      backoff=0,
+  )
+  by_id = {sample['video_id']: sample for sample in samples}
+  assert by_id['badvideo000']['short_detection'] == 'duration_fallback'
+  assert by_id['goodvideo00']['short_detection'] == 'shorts_url'
+  assert by_id['goodvideo00']['is_short'] is True
+
+
+def test_circuit_breaker_stops_http_after_consecutive_failures():
+  breaker = rules.ShortsCircuitBreaker(limit=2)
+  calls = []
+
+  def fetch(video_id):
+    calls.append(video_id)
+    raise ConnectionError('reset')
+
+  samples = rules.classify_videos(
+      [{'video_id': f'video{index:07d}', 'duration': 12} for index in range(4)],
+      fetch=fetch,
+      workers=1,
+      retries=1,
+      sleep=lambda _seconds: None,
+      backoff=0,
+      breaker=breaker,
+  )
+  assert breaker.open
+  assert len(calls) == 2
+  assert all(
+      sample['short_detection'] == 'duration_fallback' for sample in samples
+  )
+
+
+def test_connect_and_read_timeouts_are_separate():
+  conn = rules._TimeoutHTTPSConnection(
+      'www.youtube.com', connect_timeout=5, read_timeout=10
+  )
+  assert conn.timeout == 5
+  assert conn._read_timeout == 10
+
+
 def test_probe_reads_a_short_body_on_get_200():
   opener = _Opener([
       (200, '', b''),

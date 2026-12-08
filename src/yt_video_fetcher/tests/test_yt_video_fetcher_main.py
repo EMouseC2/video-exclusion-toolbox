@@ -669,3 +669,25 @@ def test_get_unprocessed_video_ids_advertiser_column(mock_bq_client_cls):
   assert 'dv360_report_video' in query_arg
   assert 'advertiser_id = @advertiser_id' in query_arg
   assert 'customer_id = @customer_id' not in query_arg
+
+
+def test_video_ndjson_keeps_emoji_and_styled_letters(monkeypatch):
+  captured = {}
+
+  def _capture(**kwargs):
+    kwargs['ndjson_buffer'].seek(0)
+    captured['raw'] = kwargs['ndjson_buffer'].read()
+
+  monkeypatch.setattr(main, 'upsert_ndjson_to_bq', _capture)
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  main._upsert_video_records(
+      mock.Mock(),
+      [{'video_id': 'abcdefghijk', 'title': '🤣 𝓪'}],
+      None,
+  )
+  text = captured['raw'].decode('utf-8')
+  assert '🤣' in text
+  assert '𝓪' in text
+  assert '\\ud83e' not in text
+  assert '\\ud835' not in text

@@ -76,6 +76,122 @@ def test_upsert_timestamp_column_matches_table_schema(monkeypatch):
   assert seen[1]['timestamp_column'] == 'datetime_updated'
 
 
+def test_classifier_ndjson_keeps_emoji_and_styled_letters(monkeypatch):
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  captured = {}
+
+  def _capture(**kwargs):
+    kwargs['ndjson_buffer'].seek(0)
+    captured['raw'] = kwargs['ndjson_buffer'].read()
+
+  monkeypatch.setattr(main, 'upsert_ndjson_to_bq', _capture)
+  main._upsert(
+      mock.Mock(),
+      'channel_content_class',
+      [{'channel_id': 'UC1', 'reason': '🤣 𝓪', 'classified_at': '2026-12-08T00:00:00+00:00'}],
+  )
+  text = captured['raw'].decode('utf-8')
+  assert '🤣' in text
+  assert '𝓪' in text
+  assert '\\ud83e' not in text
+  assert '\\ud835' not in text
+
+
+def test_failed_channel_is_skipped_and_the_next_is_kept(monkeypatch):
+  rows = [
+      SimpleNamespace(channel_id='bad', uploads_playlist_id='UUbad'),
+      SimpleNamespace(channel_id='good', uploads_playlist_id='UUgood'),
+  ]
+  monkeypatch.setattr(main, '_query_rows', lambda *_args, **_kwargs: rows)
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+
+  def _sample(_youtube, channel_id, playlist_id, **_kwargs):
+    if channel_id == 'bad':
+      raise RuntimeError('ssl handshake timed out')
+    return {'channel_id': channel_id, 'uploads_playlist_id': playlist_id}
+
+  monkeypatch.setattr(main, 'sample_channel_videos', _sample)
+  saved = []
+  monkeypatch.setattr(
+      main, '_upsert', lambda _client, _table, records: saved.append(list(records))
+  )
+  written = main.sample_candidate_channels(
+      mock.Mock(),
+      mock.Mock(),
+      max_units=10,
+      budget_seconds=100,
+      flush_every=50,
+  )
+  assert written == 1
+  assert saved[0][0]['channel_id'] == 'good'
+
+
+def test_time_budget_flushes_and_stops(monkeypatch):
+  rows = [
+      SimpleNamespace(channel_id='one', uploads_playlist_id='UU1'),
+      SimpleNamespace(channel_id='two', uploads_playlist_id='UU2'),
+  ]
+  monkeypatch.setattr(main, '_query_rows', lambda *_args, **_kwargs: rows)
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  monkeypatch.setattr(
+      main,
+      'sample_channel_videos',
+      lambda _youtube, channel_id, playlist_id, **_kwargs: {
+          'channel_id': channel_id,
+          'uploads_playlist_id': playlist_id,
+      },
+  )
+  saved = []
+  monkeypatch.setattr(
+      main, '_upsert', lambda _client, _table, records: saved.append(list(records))
+  )
+  ticks = iter([0, 0, 1000])
+  monkeypatch.setattr(main.time, 'monotonic', lambda: next(ticks))
+  written = main.sample_candidate_channels(
+      mock.Mock(),
+      mock.Mock(),
+      max_units=10,
+      budget_seconds=10,
+      flush_every=50,
+  )
+  assert written == 1
+  assert [row['channel_id'] for row in saved[0]] == ['one']
+
+
+def test_samples_flush_in_batches(monkeypatch):
+  rows = [
+      SimpleNamespace(channel_id='one', uploads_playlist_id='UU1'),
+      SimpleNamespace(channel_id='two', uploads_playlist_id='UU2'),
+  ]
+  monkeypatch.setattr(main, '_query_rows', lambda *_args, **_kwargs: rows)
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  monkeypatch.setattr(
+      main,
+      'sample_channel_videos',
+      lambda _youtube, channel_id, playlist_id, **_kwargs: {
+          'channel_id': channel_id,
+      },
+  )
+  saved = []
+  monkeypatch.setattr(
+      main, '_upsert', lambda _client, _table, records: saved.append(list(records))
+  )
+  written = main.sample_candidate_channels(
+      mock.Mock(),
+      mock.Mock(),
+      max_units=10,
+      budget_seconds=100,
+      flush_every=2,
+  )
+  assert written == 2
+  assert len(saved) == 1
+  assert len(saved[0]) == 2
+
+
 def test_classify_keyword_channels_caches_a_parsed_label(monkeypatch):
   monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'gmscopycat')
   monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'video_exclusion_toolbox_dv360')

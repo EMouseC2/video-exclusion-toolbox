@@ -669,3 +669,25 @@ def test_get_unprocessed_channel_ids_rejects_unsafe_column():
         customer_id='1',
         id_column='advertiser_id; drop table t',
     )
+
+
+def test_channel_ndjson_keeps_emoji_and_styled_letters(monkeypatch):
+  captured = {}
+
+  def _capture(**kwargs):
+    kwargs['ndjson_buffer'].seek(0)
+    captured['raw'] = kwargs['ndjson_buffer'].read()
+
+  monkeypatch.setattr(main, 'upsert_ndjson_to_bq', _capture)
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  main._upsert_channel_records(
+      mock.Mock(),
+      [{'channel_id': 'UC1', 'title': '🤣 𝓪'}],
+      None,
+  )
+  text = captured['raw'].decode('utf-8')
+  assert '🤣' in text
+  assert '𝓪' in text
+  assert '\\ud83e' not in text
+  assert '\\ud835' not in text

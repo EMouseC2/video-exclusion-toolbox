@@ -27,8 +27,10 @@ blocked or fails, the duration heuristic is used and the video is recorded as
 ``duration_fallback``.
 """
 
+import http.client
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -56,6 +58,9 @@ _CONSENT_MARKERS = (
     'before you continue',
 )
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+CONNECT_TIMEOUT_SECONDS = 5
+READ_TIMEOUT_SECONDS = 10
+SHORTS_HTTP_FAILURE_LIMIT = 20
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 CLASSIFIER_PROMPT = """Classify this YouTube channel for an advertising exclusion review.
@@ -231,6 +236,66 @@ def interpret_shorts_response(
   return 'fallback'
 
 
+class ShortsCircuitBreaker:
+  """Stops /shorts HTTP after too many failures in a row.
+
+  A successful URL answer resets the count. Long videos that never call HTTP
+  do not count. Once open, the rest of the run uses the duration heuristic.
+  """
+
+  def __init__(self, limit: int = SHORTS_HTTP_FAILURE_LIMIT):
+    self.limit = max(int(limit), 1)
+    self.consecutive = 0
+    self.open = False
+    self._lock = threading.Lock()
+
+  def note(self, http_failed: bool) -> None:
+    with self._lock:
+      if self.open:
+        return
+      if http_failed:
+        self.consecutive += 1
+        if self.consecutive >= self.limit:
+          self.open = True
+      else:
+        self.consecutive = 0
+
+
+class _TimeoutHTTPSConnection(http.client.HTTPSConnection):
+  """TCP and TLS use the connect timeout. The later read uses the read timeout."""
+
+  def __init__(self, host, connect_timeout=CONNECT_TIMEOUT_SECONDS,
+               read_timeout=READ_TIMEOUT_SECONDS, **kwargs):
+    self._connect_timeout = connect_timeout
+    self._read_timeout = read_timeout
+    kwargs['timeout'] = connect_timeout
+    super().__init__(host, **kwargs)
+
+  def connect(self):
+    super().connect()
+    if self.sock is not None:
+      self.sock.settimeout(self._read_timeout)
+
+
+class _TimeoutHTTPSHandler(urllib.request.HTTPSHandler):
+  def __init__(self, connect_timeout, read_timeout):
+    super().__init__()
+    self._connect_timeout = connect_timeout
+    self._read_timeout = read_timeout
+
+  def https_open(self, req):
+    def factory(host, **kwargs):
+      kwargs.pop('timeout', None)
+      return _TimeoutHTTPSConnection(
+          host,
+          connect_timeout=self._connect_timeout,
+          read_timeout=self._read_timeout,
+          **kwargs,
+      )
+
+    return self.do_open(factory, req)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
   """Returns the 3xx response instead of requesting the Location URL."""
 
@@ -246,8 +311,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
   http_error_308 = http_error_302
 
 
-def no_redirect_opener() -> urllib.request.OpenerDirector:
-  return urllib.request.build_opener(_NoRedirect)
+def no_redirect_opener(
+    connect_timeout: float = CONNECT_TIMEOUT_SECONDS,
+    read_timeout: float = READ_TIMEOUT_SECONDS,
+) -> urllib.request.OpenerDirector:
+  return urllib.request.build_opener(
+      _NoRedirect(),
+      _TimeoutHTTPSHandler(connect_timeout, read_timeout),
+  )
 
 
 def probe_shorts_url(
@@ -285,7 +356,10 @@ def probe_shorts_url(
       body = ''
       if method == 'GET' and status == 200:
         raw = response.read(8192)
-        body = raw.decode('utf-8', errors='replace')
+        try:
+          body = raw.decode('utf-8')
+        except UnicodeDecodeError:
+          body = ''
       if status == 200 and method == 'HEAD':
         continue
       return status, location, body
@@ -307,14 +381,29 @@ def check_shorts_url(
   delay = backoff
   attempts = max(retries, 1)
   for attempt in range(attempts):
-    status, location, body = fetch(video_id)
-    kind = interpret_shorts_response(status, location, body)
+    try:
+      status, location, body = fetch(video_id)
+    except OSError:
+      # SSL handshake, timeout, ConnectionError, and URLError.
+      kind = 'retry'
+    else:
+      kind = interpret_shorts_response(status, location, body)
     if kind != 'retry':
       return kind
     if attempt + 1 < attempts:
       sleep(delay)
       delay = delay * 2 if delay else 0.5
   return 'fallback'
+
+
+def _fallback_sample(video: dict) -> dict:
+  """At or under the short limit, with no usable /shorts answer."""
+  return {
+      'video_id': video['video_id'],
+      'duration_seconds': int(video['duration']),
+      'is_short': True,
+      'short_detection': SHORT_DETECTION_FALLBACK,
+  }
 
 
 def classify_videos(
@@ -326,8 +415,13 @@ def classify_videos(
     retries: int = 3,
     sleep: Callable[[float], None] = time.sleep,
     backoff: float = 0.5,
+    breaker: Optional[ShortsCircuitBreaker] = None,
 ) -> list[dict]:
-  """Labels each video. Duration above ``max_seconds`` does not call ``fetch``."""
+  """Labels each video. Duration above ``max_seconds`` does not call ``fetch``.
+
+  A fetch error becomes ``duration_fallback`` for that video. It does not
+  raise. After ``breaker`` opens, later videos skip HTTP and use duration.
+  """
   results: list[dict] = []
   pending: list[dict] = []
   for video in videos:
@@ -345,23 +439,33 @@ def classify_videos(
     pending.append(video)
 
   def _one(video: dict) -> dict:
-    kind = check_shorts_url(
-        video['video_id'],
-        fetch,
-        retries=retries,
-        sleep=sleep,
-        backoff=backoff,
-    )
+    if breaker is not None and breaker.open:
+      return _fallback_sample(video)
+    try:
+      kind = check_shorts_url(
+          video['video_id'],
+          fetch,
+          retries=retries,
+          sleep=sleep,
+          backoff=backoff,
+      )
+    except Exception:  # pylint: disable=broad-exception-caught
+      kind = 'fallback'
     if kind == 'short':
       is_short = True
       detection = SHORT_DETECTION_URL
+      if breaker is not None:
+        breaker.note(False)
     elif kind == 'video':
       is_short = False
       detection = SHORT_DETECTION_URL
+      if breaker is not None:
+        breaker.note(False)
     else:
-      # Duration heuristic: at or under max_seconds counts as a Short.
       is_short = True
       detection = SHORT_DETECTION_FALLBACK
+      if breaker is not None:
+        breaker.note(True)
     return {
         'video_id': video['video_id'],
         'duration_seconds': int(video['duration']),

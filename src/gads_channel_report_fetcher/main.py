@@ -304,7 +304,7 @@ def _fetch_and_stream_report_records(
 
       buffer = io.BytesIO()
       for record in records_by_key.values():
-        buffer.write(json.dumps(record).encode('utf-8') + b'\n')
+        buffer.write(json.dumps(record, ensure_ascii=False).encode('utf-8') + b'\n')
 
       buffer.seek(0)
       retrieved_channel_ids = {k[3] for k in records_by_key.keys()}

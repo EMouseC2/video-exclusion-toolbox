@@ -22,6 +22,7 @@ import datetime
 import io
 import json
 import os
+import time
 from typing import Any, Optional
 
 import flask
@@ -35,6 +36,7 @@ from vet_common.youtube import youtube_max_units
 
 from dv360_channel_classifier.queries import keyword_channels_sql
 from dv360_channel_classifier.queries import video_type_channels_sql
+from dv360_channel_classifier.rules import ShortsCircuitBreaker
 from dv360_channel_classifier.rules import build_classifier_prompt
 from dv360_channel_classifier.rules import classify_videos
 from dv360_channel_classifier.rules import no_redirect_opener
@@ -90,7 +92,7 @@ def _upsert(client: bigquery.Client, table_name: str, records: list[dict]) -> No
     return
   buffer = io.BytesIO()
   for record in records:
-    buffer.write(json.dumps(record).encode('utf-8'))
+    buffer.write(json.dumps(record, ensure_ascii=False).encode('utf-8'))
     buffer.write(b'\n')
   buffer.seek(0)
   upsert_ndjson_to_bq(
@@ -254,14 +256,23 @@ def _fetch_durations(youtube, video_ids: list[str]) -> list[dict]:
 
 def _lookup_playlists(youtube, channel_ids: list[str]) -> dict[str, str]:
   """One channels.list unit per 50 ids. Returns uploads playlist ids."""
+  from googleapiclient import errors as googleapiclient_errors  # pylint: disable=import-outside-toplevel
+
   found: dict[str, str] = {}
   for start in range(0, len(channel_ids), 50):
     chunk = channel_ids[start : start + 50]
-    response = youtube.channels().list(
-        part='contentDetails',
-        id=','.join(chunk),
-        maxResults=50,
-    ).execute(num_retries=3)
+    try:
+      response = youtube.channels().list(
+          part='contentDetails',
+          id=','.join(chunk),
+          maxResults=50,
+      ).execute(num_retries=3)
+    except googleapiclient_errors.HttpError as err:
+      if is_youtube_quota_exceeded(err):
+        logger.warning('YouTube quota hit while reading uploads playlists.')
+        break
+      logger.warning('Uploads playlist lookup failed for a chunk: %s', err)
+      continue
     for item in response.get('items', []):
       playlists = (item.get('contentDetails') or {}).get(
           'relatedPlaylists'
@@ -272,10 +283,21 @@ def _lookup_playlists(youtube, channel_ids: list[str]) -> dict[str, str]:
   return found
 
 
+def _time_budget_seconds() -> float:
+  """Stay under the Cloud Function timeout so the last batch can be written."""
+  timeout = _int_env('VET_FUNCTION_TIMEOUT_SECONDS', 1800)
+  ratio = _float_env('VET_TIME_BUDGET_RATIO', 0.8)
+  if ratio <= 0 or ratio > 1:
+    ratio = 0.8
+  return max(timeout, 1) * ratio
+
+
 def _http_fetch(video_id: str) -> tuple[int, str, str]:
-  return probe_shorts_url(video_id, no_redirect_opener(), timeout=_int_env(
-      'VET_SHORTS_URL_TIMEOUT_SECONDS', 10
-  ))
+  opener = no_redirect_opener(
+      connect_timeout=_int_env('VET_SHORTS_CONNECT_TIMEOUT_SECONDS', 5),
+      read_timeout=_int_env('VET_SHORTS_URL_TIMEOUT_SECONDS', 10),
+  )
+  return probe_shorts_url(video_id, opener)
 
 
 def sample_channel_videos(
@@ -287,6 +309,7 @@ def sample_channel_videos(
     max_seconds: int,
     workers: int,
     http_fetch=_http_fetch,
+    breaker: Optional[ShortsCircuitBreaker] = None,
 ) -> dict:
   """Two Data API units, then unofficial /shorts checks for videos <= max_seconds."""
   from googleapiclient import errors as googleapiclient_errors  # pylint: disable=import-outside-toplevel
@@ -305,6 +328,7 @@ def sample_channel_videos(
       workers=workers,
       retries=_int_env('VET_SHORTS_URL_RETRIES', 3),
       backoff=0.5,
+      breaker=breaker,
   )
   summary = rollup_samples(
       samples,
@@ -324,8 +348,17 @@ def sample_candidate_channels(
     max_units: Optional[int] = None,
     http_fetch=_http_fetch,
     now_iso: Optional[str] = None,
+    budget_seconds: Optional[float] = None,
+    flush_every: Optional[int] = None,
+    breaker: Optional[ShortsCircuitBreaker] = None,
 ) -> int:
-  """Samples keyword matches that are not made for kids, highest impressions first."""
+  """Samples keyword matches that are not made for kids, highest impressions first.
+
+  One channel or one video failure does not stop the run. A channel that
+  cannot be read from the Data API is left unsampled so the next run retries
+  it. Results are merged every ``flush_every`` channels, and again when the
+  time budget runs out.
+  """
   if max_units is None:
     max_units = youtube_max_units()
   refresh_days = _int_env('VET_SHORTS_REFRESH_DAYS', 7)
@@ -357,11 +390,41 @@ def sample_candidate_channels(
   units = 0
   if missing and youtube is not None:
     batch = missing[: max_units * 50]
-    playlists = _lookup_playlists(youtube, batch)
+    try:
+      playlists = _lookup_playlists(youtube, batch)
+    except Exception as err:  # pylint: disable=broad-exception-caught
+      logger.warning('Uploads playlist lookup failed: %s', err)
+      playlists = {}
     units += (len(batch) + 49) // 50
   now_iso = now_iso or _now()
+  if budget_seconds is None:
+    budget_seconds = _time_budget_seconds()
+  if flush_every is None:
+    flush_every = max(_int_env('VET_SHORTS_FLUSH_EVERY', 50), 1)
+  if breaker is None:
+    breaker = ShortsCircuitBreaker(
+        _int_env('VET_SHORTS_HTTP_FAILURE_LIMIT', 20)
+    )
+  started = time.monotonic()
+  pending: list[dict] = []
   written = 0
+  breaker_logged = False
+
+  def _flush() -> None:
+    nonlocal written
+    if not pending:
+      return
+    _upsert(bq_client, VIDEO_TYPE_TABLE, list(pending))
+    written += len(pending)
+    pending.clear()
+
   for row in rows:
+    if time.monotonic() - started >= budget_seconds:
+      logger.warning(
+          'Shorts sampling reached its time budget after %d channels.',
+          written + len(pending),
+      )
+      break
     playlist_id = (
         (getattr(row, 'uploads_playlist_id', '') or '').strip()
         or playlists.get(row.channel_id, '')
@@ -379,6 +442,7 @@ def sample_candidate_channels(
           max_seconds=max_seconds,
           workers=workers,
           http_fetch=http_fetch,
+          breaker=breaker,
       )
     except YouTubeQuotaExceeded:
       logger.warning(
@@ -387,10 +451,26 @@ def sample_candidate_channels(
           written,
       )
       break
+    except Exception as err:  # pylint: disable=broad-exception-caught
+      logger.warning(
+          'Skipping channel %s; it stays unsampled for the next run: %s',
+          row.channel_id,
+          err,
+      )
+      continue
+    if breaker.open and not breaker_logged:
+      logger.warning(
+          'Shorts URL checks are off for the rest of this run after %d'
+          ' consecutive failures. Remaining videos use the duration heuristic.',
+          breaker.limit,
+      )
+      breaker_logged = True
     units += 2
     summary['datetime_updated'] = now_iso
-    _upsert(bq_client, VIDEO_TYPE_TABLE, [summary])
-    written += 1
+    pending.append(summary)
+    if len(pending) >= flush_every:
+      _flush()
+  _flush()
   return written
 
 
