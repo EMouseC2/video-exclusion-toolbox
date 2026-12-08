@@ -44,35 +44,46 @@ def test_kids_override_allowlist_and_shorts():
       content_class='turkish_tv_series',
       manually_allowlisted_channel=True,
       channel_video_type_value='Short',
+      country='TR',
   )
-  assert decision == {
-      'included': True,
-      'reason': 'made_for_kids',
-      'hold_reason': None,
-  }
+  assert decision['included'] is True
+  assert decision['reason'] == 'cocuk'
+  assert decision['hold_reason'] is None
 
 
-def test_series_with_keyword_is_held_back():
-  """cinayet in a series description is a content class, not a candidate."""
+def test_series_with_keyword_is_held_back_only_for_turkish_channels():
+  """cinayet in a Turkish series does not make it a candidate."""
   decision = rules.decide_candidate(
       keyword_match=True,
       made_for_kids=False,
       content_class='turkish_tv_series',
       manually_allowlisted_channel=False,
       channel_video_type_value='Video',
+      country='TR',
   )
   assert decision['included'] is False
   assert decision['hold_reason'] == 'turkish_tv_series'
+  foreign = rules.decide_candidate(
+      keyword_match=True,
+      made_for_kids=False,
+      content_class='turkish_tv_series',
+      manually_allowlisted_channel=False,
+      channel_video_type_value='Video',
+      country='US',
+  )
+  assert foreign['included'] is True
+  assert foreign['reason'] == 'keyword'
 
 
-def test_documentary_and_morning_show_are_held_back():
-  for label in ('documentary', 'morning_show'):
+def test_documentary_and_morning_show_are_held_back_for_turkish_channels():
+  for label in ('documentary', 'morning_show', 'tv'):
     decision = rules.decide_candidate(
         keyword_match=True,
         made_for_kids=False,
         content_class=label,
         manually_allowlisted_channel=False,
         channel_video_type_value='Hibrit',
+        gemini_is_turkish=True,
     )
     assert decision['hold_reason'] == label
 
@@ -85,11 +96,8 @@ def test_kumar_match_stays_when_class_is_other():
       manually_allowlisted_channel=False,
       channel_video_type_value='Video',
   )
-  assert decision == {
-      'included': True,
-      'reason': 'keyword',
-      'hold_reason': None,
-  }
+  assert decision['included'] is True
+  assert decision['reason'] == 'keyword'
 
 
 def test_shorts_channel_is_held_unless_kids():
@@ -108,7 +116,8 @@ def test_shorts_channel_is_held_unless_kids():
       manually_allowlisted_channel=False,
       channel_video_type_value='Short',
   )
-  assert kept['reason'] == 'made_for_kids'
+  assert kept['reason'] == 'cocuk'
+  assert kept['included'] is True
 
 
 def test_manual_title_allowlist():
@@ -133,14 +142,23 @@ def test_prompt_names_the_examples_and_keeps_kumar():
   assert 'cinayet' in prompt
   assert 'TLC Suç ve Araştırma' in prompt
   assert 'kumar' in prompt
+  assert 'surname' in prompt
+  assert 'is_turkish' in prompt
+  assert 'mustehcen' in prompt
   assert 'Bir cinayet dizisi' in prompt
 
 
 def test_parse_content_class():
   parsed = rules.parse_content_class(
-      '```json\n{"content_class":"documentary","reason":"belgesel"}\n```'
+      '```json\n{"content_class":"documentary","reason":"belgesel",'
+      '"is_turkish": true, "south_asia": false}\n```'
   )
-  assert parsed == {'content_class': 'documentary', 'reason': 'belgesel'}
+  assert parsed == {
+      'content_class': 'documentary',
+      'reason': 'belgesel',
+      'is_turkish': True,
+      'south_asia': False,
+  }
   assert rules.parse_content_class('{"content_class":"nope"}') is None
 
 
@@ -376,6 +394,60 @@ def test_circuit_breaker_stops_http_after_consecutive_failures():
   assert all(
       sample['short_detection'] == 'duration_fallback' for sample in samples
   )
+
+
+def test_direct_excludes_beat_turkish_exemption_and_shorts():
+  adult = rules.decide_candidate(
+      keyword_match=False,
+      made_for_kids=False,
+      content_class='mustehcen',
+      manually_allowlisted_channel=True,
+      channel_video_type_value='Short',
+      country='TR',
+  )
+  assert adult['reason'] == 'mustehcen'
+  gambling = rules.decide_candidate(
+      keyword_match=True,
+      made_for_kids=False,
+      content_class='kumar',
+      manually_allowlisted_channel=False,
+      channel_video_type_value='Short',
+      country='TR',
+  )
+  assert gambling['reason'] == 'kumar'
+  assert gambling['hold_reason'] is None
+  region = rules.decide_candidate(
+      keyword_match=True,
+      made_for_kids=False,
+      content_class='turkish_tv_series',
+      manually_allowlisted_channel=False,
+      channel_video_type_value='Video',
+      country='IN',
+      gemini_is_turkish=True,
+  )
+  assert region['reason'] == 'ulke'
+  assert region['country_source'] == 'snippet'
+  language = rules.decide_candidate(
+      keyword_match=False,
+      made_for_kids=False,
+      content_class='other',
+      manually_allowlisted_channel=False,
+      channel_video_type_value='Video',
+      default_language='hi-IN',
+      text='नमस्ते',
+  )
+  assert language['reason'] == 'ulke'
+  assert language['country_source'] == 'language'
+  guessed = rules.decide_candidate(
+      keyword_match=False,
+      made_for_kids=False,
+      content_class='news',
+      manually_allowlisted_channel=False,
+      channel_video_type_value='Video',
+      gemini_south_asia=True,
+  )
+  assert guessed['reason'] == 'ulke'
+  assert guessed['country_source'] == 'gemini'
 
 
 def test_connect_and_read_timeouts_are_separate():

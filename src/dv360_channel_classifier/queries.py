@@ -46,9 +46,12 @@ def keyword_channels_sql(
       c.channel_id,
       c.title,
       c.description,
+      c.country,
+      c.default_language,
       ARRAY_TO_STRING(c.topic_categories, '\\n') AS topics
     FROM (
-      SELECT channel_id, title, description, topic_categories
+      SELECT channel_id, title, description, country, default_language,
+        topic_categories
       FROM {channel}
       WHERE channel_id IS NOT NULL AND TRIM(channel_id) != ''
       QUALIFY ROW_NUMBER() OVER (

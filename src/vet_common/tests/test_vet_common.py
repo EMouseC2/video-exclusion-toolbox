@@ -166,6 +166,24 @@ def test_parse_pubsub_cloudevent_valid_payload_returns_dict():
   assert result == payload
 
 
+def test_backfill_country_quota_is_one_unit_per_fifty_ids():
+  import importlib.util
+  import pathlib
+  path = (
+      pathlib.Path(__file__).resolve().parents[3]
+      / 'scripts'
+      / 'backfill_channel_country.py'
+  )
+  spec = importlib.util.spec_from_file_location('backfill_channel_country', path)
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  assert module.quota_units(0) == 0
+  assert module.quota_units(1) == 1
+  assert module.quota_units(50) == 1
+  assert module.quota_units(51) == 2
+  assert module.quota_units(107000) == 2140
+
+
 def test_parse_pubsub_cloudevent_schema_violation_returns_none():
   """Test that a schema validation error returns None and logs error."""
   payload = {'invalid_field': 123}

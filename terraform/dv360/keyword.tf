@@ -272,7 +272,14 @@ resource "google_bigquery_table" "channel_candidate_base" {
         GROUP BY entity_id
       ),
       channels AS (
-        SELECT channel_id, title, IFNULL(made_for_kids, FALSE) AS made_for_kids
+        SELECT
+          channel_id,
+          title,
+          description,
+          country,
+          default_language,
+          country_source,
+          IFNULL(made_for_kids, FALSE) AS made_for_kids
         FROM `${local.dv360_dataset}.youtube_channel`
         QUALIFY ROW_NUMBER() OVER (
           PARTITION BY channel_id ORDER BY datetime_updated DESC
@@ -288,7 +295,7 @@ resource "google_bigquery_table" "channel_candidate_base" {
         SELECT SUM(impressions_7d) AS total_impressions FROM impressions
       ),
       content AS (
-        SELECT channel_id, content_class
+        SELECT channel_id, content_class, is_turkish, south_asia
         FROM `${local.dv360_dataset}.channel_content_class`
         QUALIFY ROW_NUMBER() OVER (
           PARTITION BY channel_id ORDER BY classified_at DESC
@@ -324,12 +331,36 @@ resource "google_bigquery_table" "channel_candidate_base" {
           v.channel_video_type,
           v.shorts_ratio,
           v.fallback_share,
+          c.country,
+          c.default_language,
           c.made_for_kids,
           k.content_class,
+          (
+            UPPER(TRIM(IFNULL(c.country, ''))) = 'TR'
+            OR IFNULL(k.is_turkish, FALSE)
+          ) AS is_turkish,
+          CASE
+            WHEN UPPER(TRIM(IFNULL(c.country, ''))) IN (
+              'IN', 'PK', 'BD', 'NP', 'LK', 'BT', 'MV', 'AF'
+            ) THEN 'snippet'
+            WHEN SPLIT(LOWER(TRIM(IFNULL(c.default_language, ''))), '-')[OFFSET(0)] IN (
+              'hi', 'bn', 'ur', 'ta', 'te', 'ml', 'kn', 'mr', 'gu', 'pa', 'ne', 'si', 'ps'
+            )
+            OR REGEXP_CONTAINS(
+              CONCAT(IFNULL(c.title, ''), IFNULL(c.description, '')),
+              '[\\x{0900}-\\x{097F}\\x{0980}-\\x{09FF}\\x{0A00}-\\x{0A7F}\\x{0A80}-\\x{0AFF}\\x{0B00}-\\x{0B7F}\\x{0B80}-\\x{0BFF}\\x{0C00}-\\x{0C7F}\\x{0C80}-\\x{0CFF}\\x{0D00}-\\x{0D7F}\\x{0D80}-\\x{0DFF}\\x{0780}-\\x{07BF}]'
+            ) THEN 'language'
+            WHEN IFNULL(k.south_asia, FALSE) THEN 'gemini'
+            ELSE NULL
+          END AS south_asia_source,
           e.entity_id IS NOT NULL AS already_excluded,
           m.entity_id IS NOT NULL AS keyword_match,
-          IFNULL(k.content_class, '') IN (
-            'turkish_tv_series', 'documentary', 'morning_show'
+          (
+            UPPER(TRIM(IFNULL(c.country, ''))) = 'TR'
+            OR IFNULL(k.is_turkish, FALSE)
+          )
+          AND IFNULL(k.content_class, '') IN (
+            'turkish_tv_series', 'tv', 'documentary', 'morning_show'
           ) AS content_allowlisted,
           EXISTS (
             SELECT 1
@@ -360,7 +391,7 @@ resource "google_bigquery_table" "channels_to_exclude" {
   dataset_id          = google_bigquery_dataset.dv360.dataset_id
   table_id            = "ChannelsToExclude"
   deletion_protection = false
-  description         = "Sheet candidates. Kids always stay. Series, documentaries, morning shows, manual allowlist hits, and Short channels do not."
+  description         = "Sheet candidates. exclude_reason is mustehcen, cocuk, kumar, ulke, or keyword."
   depends_on          = [google_bigquery_table.channel_candidate_base]
   view {
     use_legacy_sql = false
@@ -378,13 +409,22 @@ resource "google_bigquery_table" "channels_to_exclude" {
         fallback_share,
         made_for_kids,
         content_class,
+        is_turkish,
+        south_asia_source AS country_source,
         CASE
-          WHEN made_for_kids THEN 'made_for_kids'
+          WHEN content_class = 'mustehcen' THEN 'mustehcen'
+          WHEN made_for_kids OR content_class = 'kids' THEN 'cocuk'
+          WHEN content_class = 'kumar' THEN 'kumar'
+          WHEN south_asia_source IS NOT NULL THEN 'ulke'
           ELSE 'keyword'
-        END AS reason,
+        END AS exclude_reason,
         already_excluded
       FROM `${local.dv360_dataset}.ChannelCandidateBase`
-      WHERE made_for_kids
+      WHERE content_class = 'mustehcen'
+        OR made_for_kids
+        OR content_class = 'kids'
+        OR content_class = 'kumar'
+        OR south_asia_source IS NOT NULL
         OR (
           keyword_match
           AND NOT content_allowlisted
@@ -423,7 +463,11 @@ resource "google_bigquery_table" "channels_allowlisted" {
         END AS hold_reason
       FROM `${local.dv360_dataset}.ChannelCandidateBase`
       WHERE keyword_match
+        AND content_class IS DISTINCT FROM 'mustehcen'
         AND NOT made_for_kids
+        AND content_class IS DISTINCT FROM 'kids'
+        AND content_class IS DISTINCT FROM 'kumar'
+        AND south_asia_source IS NULL
         AND (content_allowlisted OR manually_allowlisted OR is_short)
     EOT
   }

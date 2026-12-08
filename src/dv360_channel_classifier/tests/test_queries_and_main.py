@@ -32,6 +32,8 @@ def test_keyword_sql_is_limited_to_uncached_channel_matches():
   assert 'channel_content_class' in statement
   assert 'k.channel_id IS NULL' in statement
   assert 'LIMIT @max_channels' in statement
+  assert 'c.country' in statement
+  assert 'c.default_language' in statement
 
 
 def test_reclassify_ignores_the_cache():

@@ -125,6 +125,8 @@ def classify_one(client: Any, model: str, row: Any) -> Optional[dict[str, str]]:
       getattr(row, 'title', '') or '',
       getattr(row, 'description', '') or '',
       getattr(row, 'topics', '') or '',
+      country=getattr(row, 'country', '') or '',
+      default_language=getattr(row, 'default_language', '') or '',
   )
   config: Any = {
       'temperature': 0,
@@ -195,6 +197,8 @@ def classify_keyword_channels(
     pending.append({
         'channel_id': row.channel_id,
         'content_class': parsed['content_class'],
+        'is_turkish': bool(parsed.get('is_turkish')),
+        'south_asia': bool(parsed.get('south_asia')),
         'reason': parsed['reason'],
         'model': GEMINI_MODEL,
         'classified_at': now_iso,

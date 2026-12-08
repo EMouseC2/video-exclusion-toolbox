@@ -78,6 +78,18 @@
     "description": "YouTube status.madeForKids. NULL means the channel has not been read with the status part yet. A backfill selects those rows. True forces the channel onto the candidate list."
   },
   {
+    "name": "default_language",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "snippet.defaultLanguage, or brandingSettings.channel.defaultLanguage when the snippet is empty."
+  },
+  {
+    "name": "country_source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "snippet when YouTube sent a country, language when only a South Asian language or script was seen, gemini when the classifier supplied the region. NULL means not read yet."
+  },
+  {
     "name": "uploads_playlist_id",
     "type": "STRING",
     "mode": "NULLABLE",

@@ -13,10 +13,10 @@
 # limitations under the License.
 """Pure rules for channel exclusion candidates.
 
-Kids (YouTube ``madeForKids``) always stay on the candidate list. A content
-class of turkish_tv_series, documentary, or morning_show, a manual allowlist
-hit, or a Shorts-heavy channel removes a keyword match. Kids overrides those
-holds.
+Priority, highest first: mustehcen, cocuk, kumar (Gemini gambling, not the
+surname keyword), ulke (SAARC), a Turkish-only TV exemption, then the
+Shorts-heavy drop. The four direct excludes ignore the Turkish exemption and
+the Shorts rule. A keyword match on the name Kumar stays ``keyword``.
 
 Short detection is not a YouTube Data API field. A video longer than
 ``max_seconds`` (default 180) is a Video and is not checked further. A shorter
@@ -37,12 +37,17 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional, Sequence
 
+from vet_common.locale import south_asia_source
+
 CONTENT_ALLOWLIST = frozenset({
     'turkish_tv_series',
+    'tv',
     'documentary',
     'morning_show',
 })
-CONTENT_CLASSES = CONTENT_ALLOWLIST | frozenset({'news', 'kids', 'other'})
+CONTENT_CLASSES = CONTENT_ALLOWLIST | frozenset({
+    'mustehcen', 'kids', 'kumar', 'news', 'other',
+})
 
 SHORT_DETECTION_URL = 'shorts_url'
 SHORT_DETECTION_DURATION = 'duration'
@@ -64,17 +69,23 @@ SHORTS_HTTP_FAILURE_LIMIT = 20
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 CLASSIFIER_PROMPT = """Classify this YouTube channel for an advertising exclusion review.
-Return JSON only: {"content_class": "<label>", "reason": "<one short sentence>"}.
-content_class must be exactly one of: turkish_tv_series, documentary, morning_show, news, kids, other.
+Return JSON only:
+{"content_class": "<label>", "is_turkish": true or false, "south_asia": true or false, "reason": "<one short sentence>"}.
+Choose exactly one content_class, using this priority if more than one fits:
+mustehcen, kids, kumar, turkish_tv_series, tv, documentary, morning_show, news, other.
 
-turkish_tv_series: a Turkish TV series (türk dizisi). Examples: Yargı, Karadayı, and host-led series such as Didem Arslan Yılmaz'la Vazgeçme. A crime word in the description, including cinayet, does not change a series into something else.
-documentary: a documentary channel (belgesel), including crime documentaries such as TLC Suç ve Araştırma.
+mustehcen: sexual, pornographic, or other adult content. This beats every other label.
+kids: the channel's own content is for children. This does not replace the YouTube made-for-kids flag.
+kumar: gambling or betting content (bahis, casino, iddaa, betting tips). The Indian surname Kumar is not this label. Do not mark a channel kumar only because that word appears in a person's name.
+turkish_tv_series: a TV series. Examples: Yargı, Karadayı, and host-led series such as Didem Arslan Yılmaz'la Vazgeçme. A crime word such as cinayet does not change a series into something else.
+tv: other television programming that is not a series, a documentary, or a morning show.
+documentary: a documentary (belgesel), including crime documentaries such as TLC Suç ve Araştırma.
 morning_show: a morning or daytime TV show (sabah programı).
-news: a news channel that is none of the three above.
-kids: the channel's own content is for children. This label does not replace the YouTube made-for-kids flag.
+news: a news channel that is none of the above.
 other: everything else.
 
-Do not treat the exclusion keyword kumar as a content class. Classify the channel, not the keyword that matched it.
+is_turkish: true when the channel is a Turkish/domestic Turkey channel from its name, description, or language, even if the country field is empty. A foreign series or documentary is is_turkish false.
+south_asia: true when the channel is from India, Pakistan, Bangladesh, Nepal, Sri Lanka, Bhutan, Maldives, or Afghanistan, or its language is one of hi, bn, ur, ta, te, ml, kn, mr, gu, pa, ne, si, ps or those scripts. Do not mark Arabic or Persian as south_asia only because of the Arabic script.
 """
 
 
@@ -120,6 +131,21 @@ def manually_allowlisted(
   return (title or '').strip().lower() in wanted
 
 
+def _as_bool(value: object) -> bool:
+  if isinstance(value, bool):
+    return value
+  if isinstance(value, str):
+    return value.strip().lower() in {'1', 'true', 'yes', 'y'}
+  return bool(value)
+
+
+def is_turkish_channel(country: Optional[str], gemini_is_turkish: bool) -> bool:
+  """TR from YouTube, or Gemini's reading of the name, description, and language."""
+  if (country or '').strip().upper() == 'TR':
+    return True
+  return bool(gemini_is_turkish)
+
+
 def decide_candidate(
     *,
     keyword_match: bool,
@@ -127,39 +153,50 @@ def decide_candidate(
     content_class: Optional[str],
     manually_allowlisted_channel: bool,
     channel_video_type_value: Optional[str],
+    country: str = '',
+    default_language: str = '',
+    text: str = '',
+    gemini_is_turkish: bool = False,
+    gemini_south_asia: bool = False,
 ) -> dict[str, Optional[str]]:
-  """Applies the priority rules and returns included, reason, and hold_reason.
+  """Applies the exclusion priority and returns included, reason, and hold_reason.
 
-  ``made_for_kids`` wins over the content allowlist, the manual allowlist, and
-  a Shorts-heavy channel. Those holds apply only to keyword matches.
+  ``reason`` is the sheet exclude_reason when the channel stays on the list.
+  Direct excludes are mustehcen, cocuk, kumar, then ulke. A Turkish series,
+  TV show, documentary, or morning show is held back only when the channel
+  is Turkish. The Shorts drop does not apply to those four direct excludes.
   """
-  if made_for_kids:
-    return {
-        'included': True,
-        'reason': 'made_for_kids',
-        'hold_reason': None,
-    }
-  if keyword_match and content_class in CONTENT_ALLOWLIST:
-    return {
-        'included': False,
-        'reason': None,
-        'hold_reason': content_class,
-    }
+  turkish = is_turkish_channel(country, gemini_is_turkish)
+  region = south_asia_source(
+      country, default_language, text, gemini_south_asia
+  )
+  if content_class == 'mustehcen':
+    return {'included': True, 'reason': 'mustehcen', 'hold_reason': None,
+            'country_source': region}
+  if made_for_kids or content_class == 'kids':
+    return {'included': True, 'reason': 'cocuk', 'hold_reason': None,
+            'country_source': region}
+  if content_class == 'kumar':
+    return {'included': True, 'reason': 'kumar', 'hold_reason': None,
+            'country_source': region}
+  if region:
+    return {'included': True, 'reason': 'ulke', 'hold_reason': None,
+            'country_source': region}
+  local_tv = turkish and content_class in CONTENT_ALLOWLIST
+  if keyword_match and local_tv:
+    return {'included': False, 'reason': None, 'hold_reason': content_class,
+            'country_source': None}
   if keyword_match and manually_allowlisted_channel:
-    return {
-        'included': False,
-        'reason': None,
-        'hold_reason': 'manual_allowlist',
-    }
+    return {'included': False, 'reason': None, 'hold_reason': 'manual_allowlist',
+            'country_source': None}
   if keyword_match and channel_video_type_value == 'Short':
-    return {
-        'included': False,
-        'reason': None,
-        'hold_reason': 'shorts',
-    }
+    return {'included': False, 'reason': None, 'hold_reason': 'shorts',
+            'country_source': None}
   if keyword_match:
-    return {'included': True, 'reason': 'keyword', 'hold_reason': None}
-  return {'included': False, 'reason': None, 'hold_reason': None}
+    return {'included': True, 'reason': 'keyword', 'hold_reason': None,
+            'country_source': None}
+  return {'included': False, 'reason': None, 'hold_reason': None,
+          'country_source': None}
 
 
 def parse_content_class(text: Optional[str]) -> Optional[dict[str, str]]:
@@ -186,13 +223,20 @@ def parse_content_class(text: Optional[str]) -> Optional[dict[str, str]]:
   if label not in CONTENT_CLASSES:
     return None
   reason = str(payload.get('reason') or '').strip()[:500]
-  return {'content_class': label, 'reason': reason}
+  return {
+      'content_class': label,
+      'reason': reason,
+      'is_turkish': _as_bool(payload.get('is_turkish')),
+      'south_asia': _as_bool(payload.get('south_asia')),
+  }
 
 
 def build_classifier_prompt(
     title: str,
     description: str,
     topics: str,
+    country: str = '',
+    default_language: str = '',
 ) -> str:
   """Prompt for one channel. Description is truncated so a call stays small."""
   body = (description or '').strip()
@@ -200,6 +244,10 @@ def build_classifier_prompt(
     body = body[:4000]
   return (
       CLASSIFIER_PROMPT
+      + '\nCountry: '
+      + (country or '').strip()
+      + '\nDefault language: '
+      + (default_language or '').strip()
       + '\nChannel title: '
       + (title or '').strip()
       + '\nTopics: '

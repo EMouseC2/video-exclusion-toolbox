@@ -44,13 +44,19 @@ def test_sheet_view_columns_and_kids_priority():
       'made_for_kids',
       'content_class',
       'already_excluded',
-      "'made_for_kids'",
+      'exclude_reason',
+      "'mustehcen'",
+      "'cocuk'",
+      "'kumar'",
+      "'ulke'",
       "'keyword'",
   ):
     assert column in sheet
   assert 'subscriber_count' not in sheet
   assert 'view_count' not in sheet
-  assert 'WHERE made_for_kids' in sheet
+  assert "content_class = 'mustehcen'" in sheet
+  assert 'OR made_for_kids' in sheet
+  assert 'south_asia_source IS NOT NULL' in sheet
   assert 'NOT content_allowlisted' in sheet
   assert 'NOT manually_allowlisted' in sheet
   assert "NOT is_short" in sheet
@@ -94,8 +100,11 @@ def test_allowlist_view_holds_series_and_shorts_but_not_kids():
       'table_id            = "ChannelsToExclude"',
   )
   held = text.split('table_id            = "ChannelsAllowlisted"', 1)[1]
-  assert "'turkish_tv_series', 'documentary', 'morning_show'" in base
+  assert "'turkish_tv_series', 'tv', 'documentary', 'morning_show'" in base
+  assert "UPPER(TRIM(IFNULL(c.country, ''))) = 'TR'" in base
+  assert "'IN', 'PK', 'BD', 'NP', 'LK', 'BT', 'MV', 'AF'" in base
   assert 'NOT made_for_kids' in held
+  assert "content_class IS DISTINCT FROM 'mustehcen'" in held
   assert "'manual_allowlist'" in held
   assert "'shorts'" in held
   assert 'channel_allowlist' in _VARIABLES.read_text(encoding='utf-8')

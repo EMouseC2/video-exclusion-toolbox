@@ -38,6 +38,7 @@ from vet_common.youtube import youtube_flush_every_chunks
 from vet_common.youtube import youtube_flush_every_rows
 from vet_common.youtube import youtube_lookback_days
 from vet_common.youtube import youtube_max_units
+from vet_common.locale import country_source_from_metadata
 from vet_common.youtube import youtube_min_daily_impressions
 
 logger = get_service_logger()
@@ -66,6 +67,7 @@ MESSAGE_SCHEMA = {
         'customer_id': {'type': 'string'},
         'run_id': {'type': 'string'},
         'refresh_status': {'type': 'boolean'},
+        'refresh_country': {'type': 'boolean'},
         'lookback_days': {'type': ['integer', 'string']},
     },
     'required': ['date_partition'],
@@ -73,7 +75,10 @@ MESSAGE_SCHEMA = {
 
 # Adding status and contentDetails does not change the channels.list cost.
 CHANNEL_PARTS = 'id,snippet,statistics,topicDetails'
-CHANNEL_PARTS_WITH_STATUS = CHANNEL_PARTS + ',status,contentDetails'
+# brandingSettings is the same channels.list unit as snippet and status.
+CHANNEL_PARTS_WITH_STATUS = (
+    CHANNEL_PARTS + ',status,contentDetails,brandingSettings'
+)
 
 
 def _build_youtube_service() -> Any:
@@ -287,6 +292,47 @@ def get_channels_missing_made_for_kids(
   return [str(row.channel_id) for row in rows if row.channel_id]
 
 
+def get_channels_missing_country(
+    bq_client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    target_table: str,
+    max_units: Optional[int] = None,
+) -> list[str]:
+  """Channels whose country was never stored with a source.
+
+  One channels.list call covers 50 ids. The impression threshold is not
+  applied. Rows that already have country_source are skipped.
+  """
+  if max_units is None:
+    max_units = youtube_max_units()
+  query_params: list[Any] = []
+  limit_sql = ''
+  if max_units > 0:
+    limit_sql = '\n    LIMIT @max_ids'
+    query_params.append(
+        bigquery.ScalarQueryParameter(
+            'max_ids', 'INT64', max_units * CHUNK_SIZE
+        )
+    )
+  query = f"""
+    SELECT channel_id
+    FROM (
+      SELECT channel_id, country_source
+      FROM `{project_id}.{dataset_id}.{target_table}`
+      WHERE channel_id IS NOT NULL AND TRIM(channel_id) != ''
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY channel_id ORDER BY datetime_updated DESC
+      ) = 1
+    )
+    WHERE country_source IS NULL OR TRIM(country_source) = ''
+    ORDER BY channel_id{limit_sql}
+  """
+  job_config = bigquery.QueryJobConfig(query_parameters=query_params)
+  rows = bq_client.query(query, job_config=job_config).result()
+  return [str(row.channel_id) for row in rows if row.channel_id]
+
+
 def chunk_list(items: Sequence[Any], chunk_size: int) -> list[list[Any]]:
   """Splits a sequence into sublists of size up to chunk_size."""
   return [
@@ -397,17 +443,24 @@ def fetch_channel_metadata_from_youtube(
           and t.split('https://en.wikipedia.org/wiki/')[-1].strip('/')
       ]
 
+      brand = (item.get('brandingSettings') or {}).get('channel') or {}
+      country = str(snippet.get('country') or brand.get('country') or '')
+      language = str(
+          snippet.get('defaultLanguage') or brand.get('defaultLanguage') or ''
+      )
+      title = str(snippet.get('title') or '')
+      description = str(snippet.get('description') or '')
       record = {
           'channel_id': str(channel_id),
           'view_count': int(statistics.get('viewCount') or 0),
           'video_count': int(statistics.get('videoCount') or 0),
           'subscriber_count': int(statistics.get('subscriberCount') or 0),
-          'title': str(snippet.get('title') or ''),
-          'country': str(snippet.get('country') or ''),
+          'title': title,
+          'country': country,
           'topic_categories': topic_categories,
           'clean_topics': clean_topics,
           'datetime_updated': now_iso,
-          'description': str(snippet.get('description') or ''),
+          'description': description,
           'custom_url': str(snippet.get('customUrl') or ''),
           'thumbnail_url': str(thumbnail_url or ''),
       }
@@ -423,6 +476,10 @@ def fetch_channel_metadata_from_youtube(
             'relatedPlaylists'
         ) or {}
         record['uploads_playlist_id'] = str(playlists.get('uploads') or '')
+        record['default_language'] = language
+        record['country_source'] = country_source_from_metadata(
+            country, language, f'{title}\n{description}'
+        )
       records.append(record)
 
     # Record tombstones for channels deleted, banned, or not found on YouTube
@@ -453,6 +510,8 @@ def fetch_channel_metadata_from_youtube(
           # False, not NULL, so a deleted channel is not retried forever.
           tombstone['made_for_kids'] = False
           tombstone['uploads_playlist_id'] = ''
+          tombstone['default_language'] = ''
+          tombstone['country_source'] = 'snippet'
         records.append(tombstone)
 
     chunks_since_flush += 1
@@ -473,6 +532,7 @@ def run(
     telemetry: Optional[PipelineTelemetryContext] = None,
     lookback_days: Optional[int] = None,
     refresh_status: bool = False,
+    refresh_country: bool = False,
 ) -> int:
   """Main execution logic to discover, fetch YouTube channel metadata, and upsert to BigQuery."""
   telemetry = telemetry or PipelineTelemetryContext(
@@ -493,7 +553,14 @@ def run(
   # Step 1: Identify channels needing metadata extraction.
   # refresh_status re-reads channels that already exist but have no
   # made_for_kids value. It does not apply the impression threshold.
-  if refresh_status:
+  if refresh_country:
+    unprocessed_channel_ids = get_channels_missing_country(
+        bq_client=bq_client,
+        project_id=GOOGLE_CLOUD_PROJECT,
+        dataset_id=BIGQUERY_DATASET,
+        target_table=TARGET_TABLE_NAME,
+    )
+  elif refresh_status:
     unprocessed_channel_ids = get_channels_missing_made_for_kids(
         bq_client=bq_client,
         project_id=GOOGLE_CLOUD_PROJECT,
@@ -596,7 +663,7 @@ def run(
       metadata={'quota_exceeded': quota_hit},
   )
 
-  if KEYWORD_MATCH_TOPIC and written and not refresh_status:
+  if KEYWORD_MATCH_TOPIC and written and not refresh_status and not refresh_country:
     publish_batch(
         project_id=GOOGLE_CLOUD_PROJECT,
         topic_id=KEYWORD_MATCH_TOPIC,
@@ -686,6 +753,7 @@ def main(cloud_event: cloudevents.http.CloudEvent) -> tuple[str, int]:
   run_id = data.get('run_id') or event_id
   lookback_raw = data.get('lookback_days')
   refresh_status = bool(data.get('refresh_status', False))
+  refresh_country = bool(data.get('refresh_country', False))
   telemetry.set_customer_id(customer_id)
 
   try:
@@ -696,6 +764,7 @@ def main(cloud_event: cloudevents.http.CloudEvent) -> tuple[str, int]:
         telemetry=telemetry,
         lookback_days=int(lookback_raw) if lookback_raw else None,
         refresh_status=refresh_status,
+        refresh_country=refresh_country,
     )
     return 'OK', 200
   except YouTubeQuotaExceeded as err:

@@ -9,7 +9,19 @@
     "name": "content_class",
     "type": "STRING",
     "mode": "REQUIRED",
-    "description": "turkish_tv_series, documentary, morning_show, news, kids, or other."
+    "description": "mustehcen, kids, kumar, turkish_tv_series, tv, documentary, morning_show, news, or other. Priority is mustehcen, then kids, then kumar."
+  },
+  {
+    "name": "is_turkish",
+    "type": "BOOL",
+    "mode": "NULLABLE",
+    "description": "Gemini says the channel is a domestic Turkish channel from its name, description, or language. snippet country TR is decided separately."
+  },
+  {
+    "name": "south_asia",
+    "type": "BOOL",
+    "mode": "NULLABLE",
+    "description": "Gemini says the channel is from a SAARC country or uses a South Asian language. Used only when snippet country and language are empty."
   },
   {
     "name": "reason",

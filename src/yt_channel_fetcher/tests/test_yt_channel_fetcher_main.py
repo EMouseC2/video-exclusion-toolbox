@@ -68,6 +68,54 @@ def test_status_part_stores_made_for_kids_and_uploads_playlist(monkeypatch):
   assert by_id['UC_kids']['made_for_kids'] is True
   assert by_id['UC_kids']['uploads_playlist_id'] == 'UU_kids'
   assert by_id['UC_missing']['made_for_kids'] is False
+  assert 'brandingSettings' in part
+
+
+def test_empty_country_with_hindi_is_a_language_signal(monkeypatch):
+  monkeypatch.setenv('VET_STORE_CHANNEL_STATUS', 'true')
+  mock_youtube = mock.MagicMock()
+  mock_request = mock.MagicMock()
+  mock_youtube.channels().list.return_value = mock_request
+  mock_request.execute.return_value = {
+      'items': [{
+          'id': 'UC_hi',
+          'snippet': {
+              'title': 'नमस्ते',
+              'description': '',
+              'defaultLanguage': 'hi',
+          },
+          'statistics': {},
+          'brandingSettings': {'channel': {}},
+      }]
+  }
+  records = main.fetch_channel_metadata_from_youtube(
+      youtube_service=mock_youtube,
+      channel_ids=['UC_hi'],
+      now_iso='2026-12-08T00:00:00+00:00',
+  )
+  assert records[0]['country'] == ''
+  assert records[0]['default_language'] == 'hi'
+  assert records[0]['country_source'] == 'language'
+
+
+def test_refresh_country_selects_rows_without_a_source():
+  mock_client = mock.MagicMock()
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  row = mock.MagicMock()
+  row.channel_id = 'UC_old'
+  mock_query_job.result.return_value = [row]
+  ids = main.get_channels_missing_country(
+      bq_client=mock_client,
+      project_id='test-project',
+      dataset_id='test_dataset',
+      target_table='youtube_channel',
+      max_units=10,
+  )
+  assert ids == ['UC_old']
+  query = mock_client.query.call_args[0][0]
+  assert 'country_source IS NULL' in query
+  assert 'LIMIT @max_ids' in query
 
 
 def test_missing_status_stays_null_for_backfill(monkeypatch):
@@ -468,6 +516,7 @@ def test_main_cloudevent_valid_payload_returns_200(mock_run):
       telemetry=mock.ANY,
       lookback_days=None,
       refresh_status=False,
+      refresh_country=False,
   )
 
 
