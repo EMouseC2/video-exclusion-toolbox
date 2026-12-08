@@ -31,5 +31,6 @@ output "looker_views" {
     youtube_video       = "YouTubeVideo"
     videos_to_exclude   = "VideosToExclude"
     channels_to_exclude = "ChannelsToExclude"
+    channels_allowlisted = "ChannelsAllowlisted"
   }
 }

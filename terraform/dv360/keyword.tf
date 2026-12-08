@@ -223,16 +223,20 @@ resource "google_bigquery_table" "videos_to_exclude" {
   }
 }
 
-resource "google_bigquery_table" "channels_to_exclude" {
+resource "google_bigquery_table" "channel_candidate_base" {
   project             = var.project_id
   dataset_id          = google_bigquery_dataset.dv360.dataset_id
-  table_id            = "ChannelsToExclude"
+  table_id            = "ChannelCandidateBase"
   deletion_protection = false
-  description         = "Candidate channel exclusions. Read-only: this view is not applied to DV360."
+  description         = "One row per channel with keyword, kids, content class, and shorts flags. Not the sheet."
   depends_on = [
     google_bigquery_table.detection,
     google_bigquery_table.detection_policy,
     google_bigquery_table.youtube_channel,
+    google_bigquery_table.channel_content_class,
+    google_bigquery_table.channel_video_type,
+    google_bigquery_table.report_channel_aggregated,
+    google_bigquery_table.exclusions,
   ]
   view {
     use_legacy_sql = false
@@ -261,34 +265,166 @@ resource "google_bigquery_table" "channels_to_exclude" {
       matched AS (
         SELECT
           entity_id,
-          STRING_AGG(DISTINCT IF(modality = 'title', label, NULL), ', ') AS title_match,
-          STRING_AGG(DISTINCT IF(modality = 'description', label, NULL), ', ') AS description_match
+          STRING_AGG(DISTINCT label, ', ' ORDER BY label) AS matched_keywords,
+          STRING_AGG(DISTINCT modality, ', ' ORDER BY modality) AS match_location
         FROM classified
         WHERE action = 'exclude'
         GROUP BY entity_id
       ),
       channels AS (
-        SELECT channel_id, title
+        SELECT channel_id, title, IFNULL(made_for_kids, FALSE) AS made_for_kids
         FROM `${local.dv360_dataset}.youtube_channel`
         QUALIFY ROW_NUMBER() OVER (
-            PARTITION BY channel_id ORDER BY datetime_updated DESC) = 1
+          PARTITION BY channel_id ORDER BY datetime_updated DESC
+        ) = 1
+      ),
+      impressions AS (
+        SELECT channel_id, SUM(impressions) AS impressions_7d
+        FROM `${local.dv360_dataset}.DV360ReportChannelAggregated`
+        WHERE channel_id IS NOT NULL AND TRIM(channel_id) != ''
+        GROUP BY channel_id
+      ),
+      totals AS (
+        SELECT SUM(impressions_7d) AS total_impressions FROM impressions
+      ),
+      content AS (
+        SELECT channel_id, content_class
+        FROM `${local.dv360_dataset}.channel_content_class`
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY channel_id ORDER BY classified_at DESC
+        ) = 1
+      ),
+      video_type AS (
+        SELECT channel_id, channel_video_type, shorts_ratio, fallback_share
+        FROM `${local.dv360_dataset}.channel_video_type`
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY channel_id ORDER BY datetime_updated DESC
+        ) = 1
+      ),
+      manual AS (
+        ${local.manual_allowlist_sql}
+      ),
+      excluded AS (
+        SELECT DISTINCT entity_id
+        FROM `${local.dv360_dataset}.dv360_exclusions`
+        WHERE exclusion_type = 'YOUTUBE_CHANNEL'
+          AND IFNULL(negative, TRUE)
+      ),
+      base AS (
+        SELECT
+          c.channel_id,
+          c.title,
+          CONCAT('https://www.youtube.com/channel/', c.channel_id) AS url,
+          m.matched_keywords,
+          m.match_location,
+          IFNULL(i.impressions_7d, 0) AS impressions_7d,
+          SAFE_DIVIDE(
+            IFNULL(i.impressions_7d, 0), NULLIF(t.total_impressions, 0)
+          ) AS impression_share,
+          v.channel_video_type,
+          v.shorts_ratio,
+          v.fallback_share,
+          c.made_for_kids,
+          k.content_class,
+          e.entity_id IS NOT NULL AS already_excluded,
+          m.entity_id IS NOT NULL AS keyword_match,
+          IFNULL(k.content_class, '') IN (
+            'turkish_tv_series', 'documentary', 'morning_show'
+          ) AS content_allowlisted,
+          EXISTS (
+            SELECT 1
+            FROM manual AS a
+            WHERE a.token IS NOT NULL
+              AND (
+                a.token = c.channel_id
+                OR LOWER(a.token) = LOWER(IFNULL(c.title, ''))
+              )
+          ) AS manually_allowlisted,
+          IFNULL(v.channel_video_type, '') = 'Short' AS is_short
+        FROM channels AS c
+        LEFT JOIN matched AS m ON m.entity_id = c.channel_id
+        LEFT JOIN impressions AS i ON i.channel_id = c.channel_id
+        CROSS JOIN totals AS t
+        LEFT JOIN content AS k ON k.channel_id = c.channel_id
+        LEFT JOIN video_type AS v ON v.channel_id = c.channel_id
+        LEFT JOIN excluded AS e ON e.entity_id = c.channel_id
+        WHERE c.channel_id IS NOT NULL AND TRIM(c.channel_id) != ''
       )
+      SELECT * FROM base
+    EOT
+  }
+}
+
+resource "google_bigquery_table" "channels_to_exclude" {
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.dv360.dataset_id
+  table_id            = "ChannelsToExclude"
+  deletion_protection = false
+  description         = "Sheet candidates. Kids always stay. Series, documentaries, morning shows, manual allowlist hits, and Short channels do not."
+  depends_on          = [google_bigquery_table.channel_candidate_base]
+  view {
+    use_legacy_sql = false
+    query          = <<-EOT
       SELECT
-        m.entity_id AS channel_id,
-        CONCAT('https://www.youtube.com/channel/', m.entity_id) AS channel_url,
-        c.title AS title,
-        CONCAT(
-          'Found: ',
-          ARRAY_TO_STRING([
-            CONCAT('[', m.title_match, '] in title'),
-            CONCAT('[', m.description_match, '] in description')],
-          ', ')
-        ) AS reason
-      FROM matched AS m
-      LEFT JOIN channels AS c ON c.channel_id = m.entity_id
-      WHERE m.entity_id IS NOT NULL
-        AND TRIM(m.entity_id) != ''
-        AND c.channel_id IS NOT NULL
+        channel_id,
+        title,
+        url,
+        matched_keywords,
+        match_location,
+        impressions_7d,
+        impression_share,
+        channel_video_type,
+        shorts_ratio,
+        fallback_share,
+        made_for_kids,
+        content_class,
+        CASE
+          WHEN made_for_kids THEN 'made_for_kids'
+          ELSE 'keyword'
+        END AS reason,
+        already_excluded
+      FROM `${local.dv360_dataset}.ChannelCandidateBase`
+      WHERE made_for_kids
+        OR (
+          keyword_match
+          AND NOT content_allowlisted
+          AND NOT manually_allowlisted
+          AND NOT is_short
+        )
+    EOT
+  }
+}
+
+resource "google_bigquery_table" "channels_allowlisted" {
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.dv360.dataset_id
+  table_id            = "ChannelsAllowlisted"
+  deletion_protection = false
+  description         = "Keyword matches held off the sheet. made_for_kids rows are not here."
+  depends_on          = [google_bigquery_table.channel_candidate_base]
+  view {
+    use_legacy_sql = false
+    query          = <<-EOT
+      SELECT
+        channel_id,
+        title,
+        url,
+        matched_keywords,
+        match_location,
+        content_class,
+        channel_video_type,
+        shorts_ratio,
+        fallback_share,
+        impressions_7d,
+        CASE
+          WHEN content_allowlisted THEN content_class
+          WHEN manually_allowlisted THEN 'manual_allowlist'
+          ELSE 'shorts'
+        END AS hold_reason
+      FROM `${local.dv360_dataset}.ChannelCandidateBase`
+      WHERE keyword_match
+        AND NOT made_for_kids
+        AND (content_allowlisted OR manually_allowlisted OR is_short)
     EOT
   }
 }

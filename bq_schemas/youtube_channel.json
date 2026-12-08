@@ -70,5 +70,17 @@
     "type": "STRING",
     "mode": "NULLABLE",
     "description": "The URL of the channel's high resolution thumbnail"
+  },
+  {
+    "name": "made_for_kids",
+    "type": "BOOL",
+    "mode": "NULLABLE",
+    "description": "YouTube status.madeForKids. NULL means the channel has not been read with the status part yet. A backfill selects those rows. True forces the channel onto the candidate list."
+  },
+  {
+    "name": "uploads_playlist_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "contentDetails.relatedPlaylists.uploads. Same channels.list call as status, still 1 unit."
   }
 ]

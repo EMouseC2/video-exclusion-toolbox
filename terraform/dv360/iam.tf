@@ -18,6 +18,12 @@ resource "google_project_iam_member" "dv360_log_writer" {
   member  = "serviceAccount:${google_service_account.dv360.email}"
 }
 
+resource "google_project_iam_member" "dv360_aiplatform_user" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.dv360.email}"
+}
+
 resource "google_project_iam_member" "dv360_event_receiver" {
   project = var.project_id
   role    = "roles/eventarc.eventReceiver"
@@ -77,6 +83,7 @@ resource "time_sleep" "after_iam" {
     google_project_iam_member.dv360_job_user,
     google_project_iam_member.dv360_log_writer,
     google_project_iam_member.dv360_event_receiver,
+    google_project_iam_member.dv360_aiplatform_user,
     google_secret_manager_secret_iam_member.dv360_key_accessor,
     google_bigquery_dataset_iam_member.dv360_data_editor,
     google_pubsub_topic_iam_member.dv360_publisher,

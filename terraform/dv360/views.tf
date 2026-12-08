@@ -48,6 +48,22 @@ locals {
       )
     )
   EOT
+
+  # Ids or titles. A title match is case-insensitive. Empty means no manual holds.
+  channel_allowlist_tokens = [
+    for item in var.channel_allowlist : trimspace(item)
+    if trimspace(item) != ""
+  ]
+  manual_allowlist_sql = (
+    length(local.channel_allowlist_tokens) == 0
+    ? "SELECT CAST(NULL AS STRING) AS token WHERE FALSE"
+    : format(
+      "SELECT token FROM UNNEST([%s]) AS token",
+      join(", ", [
+        for item in local.channel_allowlist_tokens : "'${replace(item, "'", "''")}'"
+      ])
+    )
+  )
 }
 
 resource "google_bigquery_table" "report_video_aggregated" {

@@ -151,8 +151,74 @@ variable "keyword_min_keyword_retention_ratio" {
 
 variable "scheduler_paused" {
   type        = bool
-  description = "When true, vet-dv360-dispatch-advertisers and vet-dv360-keyword-match are applied paused. Set this before a later apply if the jobs were paused in the console and must stay paused."
+  description = "When true, the advertiser, keyword-match, and channel-classifier scheduler jobs are applied paused."
   default     = false
+}
+
+variable "channel_allowlist" {
+  type        = list(string)
+  description = "Channel ids or exact titles that are never exclusion candidates, unless made_for_kids is true. Example: [\"UCxxxx\", \"Yargı\"]."
+  default     = []
+}
+
+variable "gemini_model" {
+  type        = string
+  description = "Vertex AI Gemini model for channel content class. One call per uncached keyword-matched channel."
+  default     = "gemini-2.5-flash"
+}
+
+variable "gemini_location" {
+  type        = string
+  description = "Vertex AI region for the classifier. Use global if the model is not offered in europe-west2."
+  default     = "europe-west2"
+}
+
+variable "channel_classifier_cron" {
+  type        = string
+  description = "Scheduler cron for the channel classifier. Default is 07:00, after the 06:30 keyword match, in scheduler_timezone."
+  default     = "0 7 * * *"
+}
+
+variable "channel_classifier_max_per_run" {
+  type        = number
+  description = "Maximum Gemini classifications in one run. Cached channels are not called again."
+  default     = 500
+}
+
+variable "shorts_max_seconds" {
+  type        = number
+  description = "A video longer than this is Video with no /shorts URL check. At or below, the unofficial /shorts URL is checked."
+  default     = 180
+}
+
+variable "shorts_ratio_short" {
+  type        = number
+  description = "shorts_ratio at or above this sets channel_video_type to Short. Those channels leave the candidate list unless made_for_kids."
+  default     = 0.7
+}
+
+variable "shorts_ratio_video" {
+  type        = number
+  description = "shorts_ratio at or below this sets channel_video_type to Video. Between the two thresholds the type is Hibrit."
+  default     = 0.3
+}
+
+variable "shorts_sample_size" {
+  type        = number
+  description = "Latest uploads read from the channel uploads playlist."
+  default     = 50
+}
+
+variable "shorts_refresh_days" {
+  type        = number
+  description = "Do not resample a channel whose channel_video_type row is newer than this many days."
+  default     = 7
+}
+
+variable "shorts_url_concurrency" {
+  type        = number
+  description = "Parallel unofficial /shorts URL checks. Not YouTube Data API units."
+  default     = 4
 }
 
 variable "keyword_entity_types" {

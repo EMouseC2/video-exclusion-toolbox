@@ -1,0 +1,32 @@
+[
+  {
+    "name": "channel_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "YouTube channel id. One cached classification."
+  },
+  {
+    "name": "content_class",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "turkish_tv_series, documentary, morning_show, news, kids, or other."
+  },
+  {
+    "name": "reason",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Short model explanation. Not shown as the sheet exclusion reason."
+  },
+  {
+    "name": "model",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Gemini model id that produced the row."
+  },
+  {
+    "name": "classified_at",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "When this class was stored. A later run skips the channel unless reclassify is set."
+  }
+]

@@ -310,7 +310,7 @@ resource "google_cloudfunctions2_function" "exclusions_fetcher" {
 resource "google_cloudfunctions2_function" "yt_channel_fetcher" {
   location    = var.region
   name        = "vet-dv360-yt-channel-fetcher"
-  description = "YouTube channel metadata for DV360 placements. Vision and Gemini are not used."
+  description = "YouTube channel metadata for DV360 placements, including status.madeForKids. Gemini is a separate function."
 
   service_config {
     max_instance_count               = 5
@@ -331,6 +331,7 @@ resource "google_cloudfunctions2_function" "yt_channel_fetcher" {
         VET_LOOKBACK_DAYS                 = tostring(var.dv360_lookback_days)
         VET_YOUTUBE_MIN_DAILY_IMPRESSIONS = tostring(var.youtube_min_daily_impressions)
         VET_EXCLUDE_UNATTRIBUTED          = "true"
+        VET_STORE_CHANNEL_STATUS          = "true"
       },
       var.youtube_api_key_secret_id == "" ? {} : {
         YOUTUBE_API_KEY_SECRET = var.youtube_api_key_secret_id
@@ -434,6 +435,7 @@ resource "google_cloud_run_service_iam_member" "invoker" {
       exclusions = google_cloudfunctions2_function.exclusions_fetcher.name
       channel    = google_cloudfunctions2_function.yt_channel_fetcher.name
       keyword    = google_cloudfunctions2_function.keyword_matcher.name
+      classifier = google_cloudfunctions2_function.channel_classifier.name
     },
     var.youtube_video_enabled ? {
       video = google_cloudfunctions2_function.yt_video_fetcher[0].name

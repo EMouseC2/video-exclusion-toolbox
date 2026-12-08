@@ -46,6 +46,24 @@ resource "google_bigquery_table" "youtube_channel" {
   schema              = file("${path.module}/../../bq_schemas/youtube_channel.json")
 }
 
+resource "google_bigquery_table" "channel_content_class" {
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.dv360.dataset_id
+  table_id            = "channel_content_class"
+  deletion_protection = true
+  description         = "Cached Gemini content class for keyword-matched channels. Not recomputed daily."
+  schema              = file("${path.module}/../../bq_schemas/channel_content_class.json")
+}
+
+resource "google_bigquery_table" "channel_video_type" {
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.dv360.dataset_id
+  table_id            = "channel_video_type"
+  deletion_protection = true
+  description         = "Cached shorts ratio for candidate channels. Refreshed at most weekly."
+  schema              = file("${path.module}/../../bq_schemas/channel_video_type.json")
+}
+
 resource "google_bigquery_table" "youtube_video" {
   project             = var.project_id
   dataset_id          = google_bigquery_dataset.dv360.dataset_id

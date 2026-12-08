@@ -53,3 +53,28 @@ resource "google_cloud_scheduler_job" "keyword_match" {
 
   depends_on = [google_cloud_run_service_iam_member.invoker]
 }
+
+resource "google_cloud_scheduler_job" "channel_classifier" {
+  name             = "vet-dv360-channel-classifier"
+  description      = "Classifies keyword-matched channels and samples shorts. Does not write exclusions."
+  schedule         = var.channel_classifier_cron
+  time_zone        = var.scheduler_timezone
+  paused           = var.scheduler_paused
+  attempt_deadline = "1800s"
+  region           = var.region
+
+  http_target {
+    http_method = "POST"
+    uri         = google_cloudfunctions2_function.channel_classifier.service_config[0].uri
+    body        = base64encode("{\"reclassify\": false}")
+    headers = {
+      "Content-Type" = "application/json"
+    }
+    oidc_token {
+      audience              = "${google_cloudfunctions2_function.channel_classifier.service_config[0].uri}/"
+      service_account_email = google_service_account.dv360.email
+    }
+  }
+
+  depends_on = [google_cloud_run_service_iam_member.invoker]
+}

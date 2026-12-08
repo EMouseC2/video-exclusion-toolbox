@@ -65,9 +65,15 @@ MESSAGE_SCHEMA = {
         'date_partition': {'type': 'string'},
         'customer_id': {'type': 'string'},
         'run_id': {'type': 'string'},
+        'refresh_status': {'type': 'boolean'},
+        'lookback_days': {'type': ['integer', 'string']},
     },
     'required': ['date_partition'],
 }
+
+# Adding status and contentDetails does not change the channels.list cost.
+CHANNEL_PARTS = 'id,snippet,statistics,topicDetails'
+CHANNEL_PARTS_WITH_STATUS = CHANNEL_PARTS + ',status,contentDetails'
 
 
 def _build_youtube_service() -> Any:
@@ -207,6 +213,80 @@ def get_unprocessed_channel_ids(
   return [str(row.channel_id) for row in results if row.channel_id]
 
 
+def store_channel_status() -> bool:
+  """True when this process should read and store status.madeForKids.
+
+  The DV360 function sets ``VET_STORE_CHANNEL_STATUS``. The Ads path leaves it
+  unset so its rows stay on the previous schema.
+  """
+  return os.environ.get('VET_STORE_CHANNEL_STATUS', '').strip().lower() in {
+      '1',
+      'true',
+      'yes',
+      'y',
+  }
+
+
+def get_channels_missing_made_for_kids(
+    bq_client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    source_table: str,
+    target_table: str,
+    date_partition: Optional[str] = None,
+    max_units: Optional[int] = None,
+) -> list[str]:
+  """Channel ids already stored whose latest row has no made_for_kids value.
+
+  ``date_partition`` of ``all`` or empty scans the target table. A real date
+  limits the scan to channels that also appear in the source report that day.
+  The impression threshold is not applied: this is a status backfill, still
+  capped by ``max_units`` list calls (50 ids each).
+  """
+  if max_units is None:
+    max_units = youtube_max_units()
+  query_params: list[Any] = []
+  date_filter = ''
+  if date_partition and date_partition.lower() != 'all':
+    date_filter = f"""
+      AND channel_id IN (
+        SELECT channel_id
+        FROM `{project_id}.{dataset_id}.{source_table}`
+        WHERE channel_id IS NOT NULL
+          AND TRIM(channel_id) != ''
+          AND DATE(datetime_updated) = DATE(@date_partition)
+      )"""
+    query_params.append(
+        bigquery.ScalarQueryParameter(
+            'date_partition', 'STRING', date_partition
+        )
+    )
+  limit_sql = ''
+  if max_units > 0:
+    limit_sql = '\n    LIMIT @max_ids'
+    query_params.append(
+        bigquery.ScalarQueryParameter(
+            'max_ids', 'INT64', max_units * CHUNK_SIZE
+        )
+    )
+  query = f"""
+    SELECT channel_id
+    FROM (
+      SELECT channel_id, made_for_kids
+      FROM `{project_id}.{dataset_id}.{target_table}`
+      WHERE channel_id IS NOT NULL AND TRIM(channel_id) != ''
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY channel_id ORDER BY datetime_updated DESC
+      ) = 1
+    )
+    WHERE made_for_kids IS NULL{date_filter}
+    ORDER BY channel_id{limit_sql}
+  """
+  job_config = bigquery.QueryJobConfig(query_parameters=query_params)
+  rows = bq_client.query(query, job_config=job_config).result()
+  return [str(row.channel_id) for row in rows if row.channel_id]
+
+
 def chunk_list(items: Sequence[Any], chunk_size: int) -> list[list[Any]]:
   """Splits a sequence into sublists of size up to chunk_size."""
   return [
@@ -262,9 +342,14 @@ def fetch_channel_metadata_from_youtube(
         total_chunks,
         len(chunk),
     )
+    parts = (
+        CHANNEL_PARTS_WITH_STATUS
+        if store_channel_status()
+        else CHANNEL_PARTS
+    )
     try:
       request = youtube_service.channels().list(
-          part='id,snippet,statistics,topicDetails',
+          part=parts,
           id=','.join(chunk),
           maxResults=CHUNK_SIZE,
       )
@@ -312,7 +397,7 @@ def fetch_channel_metadata_from_youtube(
           and t.split('https://en.wikipedia.org/wiki/')[-1].strip('/')
       ]
 
-      records.append({
+      record = {
           'channel_id': str(channel_id),
           'view_count': int(statistics.get('viewCount') or 0),
           'video_count': int(statistics.get('videoCount') or 0),
@@ -325,7 +410,20 @@ def fetch_channel_metadata_from_youtube(
           'description': str(snippet.get('description') or ''),
           'custom_url': str(snippet.get('customUrl') or ''),
           'thumbnail_url': str(thumbnail_url or ''),
-      })
+      }
+      if store_channel_status():
+        # Missing status stays NULL so the backfill can retry. A present
+        # status object with no madeForKids flag is false, not unknown.
+        status = item.get('status')
+        if status is None:
+          record['made_for_kids'] = None
+        else:
+          record['made_for_kids'] = bool(status.get('madeForKids', False))
+        playlists = (item.get('contentDetails') or {}).get(
+            'relatedPlaylists'
+        ) or {}
+        record['uploads_playlist_id'] = str(playlists.get('uploads') or '')
+      records.append(record)
 
     # Record tombstones for channels deleted, banned, or not found on YouTube
     missing_ids = set(chunk) - found_channel_ids
@@ -337,7 +435,7 @@ def fetch_channel_metadata_from_youtube(
           list(missing_ids)[:10],
       )
       for missing_id in missing_ids:
-        records.append({
+        tombstone = {
             'channel_id': str(missing_id),
             'view_count': 0,
             'video_count': 0,
@@ -350,7 +448,12 @@ def fetch_channel_metadata_from_youtube(
             'description': '',
             'custom_url': '',
             'thumbnail_url': '',
-        })
+        }
+        if store_channel_status():
+          # False, not NULL, so a deleted channel is not retried forever.
+          tombstone['made_for_kids'] = False
+          tombstone['uploads_playlist_id'] = ''
+        records.append(tombstone)
 
     chunks_since_flush += 1
     if flush_callback and (
@@ -369,6 +472,7 @@ def run(
     run_id: Optional[str] = None,
     telemetry: Optional[PipelineTelemetryContext] = None,
     lookback_days: Optional[int] = None,
+    refresh_status: bool = False,
 ) -> int:
   """Main execution logic to discover, fetch YouTube channel metadata, and upsert to BigQuery."""
   telemetry = telemetry or PipelineTelemetryContext(
@@ -386,18 +490,30 @@ def run(
 
   bq_client = bigquery.Client(project=GOOGLE_CLOUD_PROJECT)
 
-  # Step 1: Identify channels needing metadata extraction
-  unprocessed_channel_ids = get_unprocessed_channel_ids(
-      bq_client=bq_client,
-      project_id=GOOGLE_CLOUD_PROJECT,
-      dataset_id=BIGQUERY_DATASET,
-      source_table=SOURCE_TABLE_NAME,
-      target_table=TARGET_TABLE_NAME,
-      date_partition=date_partition,
-      customer_id=customer_id,
-      id_column=resolve_source_id_column(),
-      lookback_days=lookback_days,
-  )
+  # Step 1: Identify channels needing metadata extraction.
+  # refresh_status re-reads channels that already exist but have no
+  # made_for_kids value. It does not apply the impression threshold.
+  if refresh_status:
+    unprocessed_channel_ids = get_channels_missing_made_for_kids(
+        bq_client=bq_client,
+        project_id=GOOGLE_CLOUD_PROJECT,
+        dataset_id=BIGQUERY_DATASET,
+        source_table=SOURCE_TABLE_NAME,
+        target_table=TARGET_TABLE_NAME,
+        date_partition=date_partition,
+    )
+  else:
+    unprocessed_channel_ids = get_unprocessed_channel_ids(
+        bq_client=bq_client,
+        project_id=GOOGLE_CLOUD_PROJECT,
+        dataset_id=BIGQUERY_DATASET,
+        source_table=SOURCE_TABLE_NAME,
+        target_table=TARGET_TABLE_NAME,
+        date_partition=date_partition,
+        customer_id=customer_id,
+        id_column=resolve_source_id_column(),
+        lookback_days=lookback_days,
+    )
 
   telemetry.log_step(
       step='DISCOVER_UNPROCESSED_CHANNELS',
@@ -480,7 +596,7 @@ def run(
       metadata={'quota_exceeded': quota_hit},
   )
 
-  if KEYWORD_MATCH_TOPIC and written:
+  if KEYWORD_MATCH_TOPIC and written and not refresh_status:
     publish_batch(
         project_id=GOOGLE_CLOUD_PROJECT,
         topic_id=KEYWORD_MATCH_TOPIC,
@@ -569,6 +685,7 @@ def main(cloud_event: cloudevents.http.CloudEvent) -> tuple[str, int]:
   customer_id = entity_id_from_message(data, resolve_source_id_column())
   run_id = data.get('run_id') or event_id
   lookback_raw = data.get('lookback_days')
+  refresh_status = bool(data.get('refresh_status', False))
   telemetry.set_customer_id(customer_id)
 
   try:
@@ -578,6 +695,7 @@ def main(cloud_event: cloudevents.http.CloudEvent) -> tuple[str, int]:
         run_id=run_id,
         telemetry=telemetry,
         lookback_days=int(lookback_raw) if lookback_raw else None,
+        refresh_status=refresh_status,
     )
     return 'OK', 200
   except YouTubeQuotaExceeded as err:

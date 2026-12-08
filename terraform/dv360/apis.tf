@@ -18,6 +18,7 @@ locals {
     "storage.googleapis.com",
     "sheets.googleapis.com",
     "iam.googleapis.com",
+    "aiplatform.googleapis.com",
   ])
 }
 
