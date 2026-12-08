@@ -57,27 +57,27 @@ _VIEW_HEADERS = {
     'views',
 }
 
-_FOOTER_PREFIXES = (
+# Trailing Bid Manager metadata. Matched as a whole label, or "label:" / "label rest".
+# Bare prefixes such as "total" and "filtre" are not labels: they are real
+# channel names ("Totally Handy", "filtresizgunlugum").
+_METADATA_LABELS = (
     'report time',
     'date range',
     'group by',
     'filter by',
-    'filters:',
+    'filters',
+    'filtre',
     'mrc accredited',
     'disclaimer',
     'reporting time zone',
     'time zone',
     'partner name',
-    'grand total',
-    'total',
-    'totals',
-    'toplam',
-    'genel toplam',
-    'rapor zaman',
+    'rapor zamanı',
+    'rapor zamani',
     'rapor tarihi',
-    'tarih aral',
+    'tarih aralığı',
+    'tarih araligi',
     'gruplama',
-    'filtre',
 )
 _TOTAL_LABELS = {
     'total',
@@ -190,25 +190,67 @@ def extract_video_id(url: Optional[str]) -> tuple[str, bool]:
   return match.group(1), False
 
 
-def _is_footer_row(cells: list[str]) -> bool:
-  """True for Bid Manager totals and the report-end metadata block.
+def _is_blank_row(cells: list[str]) -> bool:
+  return not any(cell.strip() for cell in cells)
 
-  A grand-total row often has an empty currency and an empty placement and
-  carries the sum of every metric. Keeping it doubles the totals. Metadata
-  such as ``Report Time`` may sit in a later column after a blank line, or
-  on a row whose first cell is empty.
+
+def _is_exact_total_label(value: str) -> bool:
+  return _normalize_header(value) in _TOTAL_LABELS
+
+
+def _is_metadata_cell(cell: str) -> bool:
+  """True when a cell is report metadata, not a placement or channel name.
+
+  ``filtre:`` matches. ``filtresizgunlugum`` does not. A trailing colon on a
+  channel name is not metadata.
   """
-  if not any(cell.strip() for cell in cells):
-    return True
-  normalized_cells = [_normalize_header(cell) for cell in cells if cell.strip()]
-  if any(cell in _TOTAL_LABELS for cell in normalized_cells):
-    return True
-  for cell in normalized_cells:
-    if any(cell.startswith(prefix) for prefix in _FOOTER_PREFIXES):
-      return True
-    if cell.endswith(':') and 'http' not in cell and 'youtube' not in cell:
+  head = _normalize_header(cell)
+  if not head:
+    return False
+  for label in _METADATA_LABELS:
+    if (
+        head == label
+        or head.startswith(label + ':')
+        or head.startswith(label + ' ')
+    ):
       return True
   return False
+
+
+def _has_numeric_impressions(row: list[str], impressions_index: Optional[int]) -> bool:
+  """True when the impressions cell contains a digit.
+
+  Metadata lines do not. A channel row does, including ``0`` and ``1,234``.
+  That row is data even when its name looks like a footer.
+  """
+  raw = _cell(row, impressions_index)
+  if not raw or raw.lower() in {'--', 'n/a', 'na', '-'}:
+    return False
+  return bool(re.search(r'\d', raw))
+
+
+def _is_summary_total(row: list[str], column_map: dict[str, Optional[int]]) -> bool:
+  """True for an exact Total/Toplam line that has no real placement.
+
+  The label may sit in the currency column (``Total,,618,...``) or the
+  placement column (``,Toplam,,10,...``). A channel named Total with a URL
+  and a currency is not this row.
+  """
+  currency = _cell(row, column_map.get('currency'))
+  placement = _cell(row, column_map.get('placement'))
+  name = ''
+  if 'channel_name' in column_map:
+    name = _cell(row, column_map.get('channel_name'))
+  label_present = any(
+      _is_exact_total_label(value) for value in (currency, placement, name) if value
+  ) or any(_is_exact_total_label(cell) for cell in row)
+  if not label_present:
+    return False
+  if placement and not _is_exact_total_label(placement):
+    return False
+  if currency and not _is_exact_total_label(currency):
+    return False
+  return True
 
 
 def _is_unlabeled_total(currency: str, placement: str) -> bool:
@@ -307,6 +349,37 @@ def _cell(row: list[str], index: Optional[int]) -> str:
   return row[index].strip()
 
 
+def _row_kind(row: list[str], column_map: dict[str, Optional[int]]) -> str:
+  """Classifies a body row as data, a summary total, or trailing metadata.
+
+  A numeric impressions cell is data, except an exact grand-total line with
+  no placement. Channel names are never consulted.
+  """
+  currency = _cell(row, column_map.get('currency'))
+  placement = _cell(row, column_map.get('placement'))
+  if _is_summary_total(row, column_map) or _is_unlabeled_total(currency, placement):
+    return 'total'
+  if _has_numeric_impressions(row, column_map.get('impressions')):
+    return 'data'
+  if _is_blank_row(row) or any(_is_metadata_cell(cell) for cell in row):
+    return 'metadata'
+  return 'data'
+
+
+def _footer_start(kinds: list[str]) -> Optional[int]:
+  """Index of the trailing non-data block, if every row after it is non-data.
+
+  A blank line or a metadata line in the middle of the file is not the footer
+  when a later row is still a placement. Prefix checks do not decide this.
+  """
+  for index, kind in enumerate(kinds):
+    if kind == 'data':
+      continue
+    if all(item != 'data' for item in kinds[index:]):
+      return index
+  return None
+
+
 def parse_report_csv(
     csv_text: str,
     kind: str,
@@ -316,8 +389,13 @@ def parse_report_csv(
   """Parses a Bid Manager CSV into rows ready for a BigQuery MERGE.
 
   Comment lines that start with ``#`` are ignored so synthetic fixtures can be
-  labelled. Footer and summary rows (Report Time, Date Range, Total, blank
-  lines) stop the parse. Aggregate ``youtube.com`` rows and rows with no
+  labelled. Parsing stops at the trailing metadata block only: a blank line,
+  a ``Report Time`` / ``Date Range`` / ``Group By`` / ``Filter by`` /
+  ``MRC Accredited Metrics`` line, or an exact Total/Toplam row with no
+  placement, once every row after that point is the same kind of trailer.
+  A channel name is not a footer. Rows with a numeric impressions cell stay,
+  including names such as ``filtresizgunlugum``, ``Totally Handy``, and names
+  that end with ``:``. Aggregate ``youtube.com`` rows and rows with no
   extractable id are kept and flagged ``unattributed``.
 
   Args:
@@ -342,7 +420,7 @@ def parse_report_csv(
 
   headers: Optional[list[str]] = None
   column_map: Optional[dict[str, int]] = None
-  records: list[dict] = []
+  body: list[list[str]] = []
   for row in reader:
     if headers is None:
       if not any(cell.strip() for cell in row):
@@ -350,13 +428,19 @@ def parse_report_csv(
       headers = [cell.strip() for cell in row]
       column_map = _map_columns(headers, kind)
       continue
-    if _is_footer_row(row):
-      break
-    assert column_map is not None
+    body.append(row)
+  if headers is None or column_map is None:
+    raise ValueError(f'{kind} report CSV has no header row.')
+
+  kinds = [_row_kind(row, column_map) for row in body]
+  footer_at = _footer_start(kinds)
+  limit = footer_at if footer_at is not None else len(body)
+  records: list[dict] = []
+  for row, row_kind in zip(body[:limit], kinds[:limit]):
+    if row_kind != 'data':
+      continue
     placement = _cell(row, column_map['placement'])
     currency = _cell(row, column_map['currency'])
-    if _is_unlabeled_total(currency, placement):
-      break
     if kind == 'channel':
       entity_id, unattributed = extract_channel_id(placement)
       record = {
@@ -388,8 +472,6 @@ def parse_report_csv(
       }
     records.append(record)
 
-  if headers is None:
-    raise ValueError(f'{kind} report CSV has no header row.')
   key_fields = (
       ('advertiser_id', 'currency', 'channel_url')
       if kind == 'channel'

@@ -19,6 +19,10 @@ _VIEWS = pathlib.Path(__file__).resolve().parents[1] / 'views.tf'
 _EXAMPLE = pathlib.Path(__file__).resolve().parents[1] / 'tfvars.example'
 
 
+def _footer_clause(text: str, name: str) -> str:
+  return text.split(f'{name} = <<-EOT', 1)[1].split('EOT', 1)[0]
+
+
 def test_aggregated_views_drop_empty_footer_and_total_labels():
   text = _VIEWS.read_text(encoding='utf-8')
   assert text.count('video_report_not_footer') >= 2
@@ -29,12 +33,21 @@ def test_aggregated_views_drop_empty_footer_and_total_labels():
       "TRIM(IFNULL(video_id, '')) = ''",
       "TRIM(IFNULL(channel_url, '')) = ''",
       "TRIM(IFNULL(channel_id, '')) = ''",
-      "LOWER(TRIM(IFNULL(channel_name, ''))) NOT IN",
+      'LOWER(TRIM(currency)) IN',
+      'LOWER(TRIM(placement_url)) IN',
+      'LOWER(TRIM(channel_url)) IN',
       "'toplam'",
       "'genel toplam'",
       "'total'",
   ):
     assert snippet in text
+  channel_footer = _footer_clause(text, 'channel_report_not_footer')
+  video_footer = _footer_clause(text, 'video_report_not_footer')
+  # Names are not a footer signal. Prefix matches would drop real channels.
+  assert 'channel_name' not in channel_footer
+  assert 'STARTS_WITH' not in channel_footer
+  assert 'STARTS_WITH' not in video_footer
+  assert 'filtresiz' not in channel_footer
   assert 'DV360ReportVideoAggregated' in text
   assert 'FROM `${local.dv360_dataset}.DV360ReportVideoAggregated`' in text
   assert 'FROM `${local.dv360_dataset}.DV360ReportChannelAggregated`' in text

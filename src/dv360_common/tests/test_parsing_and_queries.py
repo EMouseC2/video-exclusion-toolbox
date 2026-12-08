@@ -167,6 +167,52 @@ Rapor Zamanı: 2026/01/15
   assert rows[0]['channel_id'] == 'UC1111111111111111111111'
 
 
+def test_channel_names_do_not_truncate_the_report():
+  """Names that used to match footer prefixes must not stop the parse.
+
+  filtresizgunlugum starts with "filtre", Totally Handy starts with "total",
+  and "karışık videolar(:" ends with a colon. Rows after them are real
+  channels. The trailing metadata block is still dropped.
+  """
+  csv_text = """
+Advertiser Currency,Placement (All YouTube Channels),Placement Name (All YouTube Channels),Impressions,Clicks,Revenue (Advertiser Currency),TrueView: Views
+TRY,www.youtube.com/channel/UC1111111111111111111111,Example,10,1,1,2
+TRY,www.youtube.com/channel/UC3333333333333333333333,filtresizgunlugum,20,2,2,3
+TRY,www.youtube.com/channel/UC4444444444444444444444,Totally Handy,30,3,3,4
+TRY,www.youtube.com/channel/UC5555555555555555555555,karışık videolar(:,40,4,4,5
+TRY,www.youtube.com/channel/UC6666666666666666666666,After those names,50,5,5,6
+TRY,www.youtube.com/channel/UC7777777777777777777777,Total,60,6,6,7
+,,,210,21,21,27
+
+Report Time: 2026/01/15 06:00 GMT
+Date Range: 2025/12/16 to 2026/01/15
+Group By: Advertiser Currency
+MRC Accredited Metrics
+Filter by: Advertiser ID
+""".strip()
+  rows = parse_report_csv(
+      csv_text, 'channel', '6791933647', '2026-01-15T06:00:00+00:00'
+  )
+  by_name = {row['channel_name']: row for row in rows}
+  assert set(by_name) == {
+      'Example',
+      'filtresizgunlugum',
+      'Totally Handy',
+      'karışık videolar(:',
+      'After those names',
+      'Total',
+  }
+  assert by_name['filtresizgunlugum']['impressions'] == 20
+  assert by_name['Totally Handy']['impressions'] == 30
+  assert by_name['karışık videolar(:']['impressions'] == 40
+  assert by_name['After those names']['impressions'] == 50
+  assert by_name['Total']['channel_id'] == 'UC7777777777777777777777'
+  assert sum(row['impressions'] for row in rows) == 210
+  assert all('Report Time' not in row['channel_name'] for row in rows)
+  assert all('Date Range' not in row['channel_name'] for row in rows)
+  assert all('Filter by' not in row['channel_name'] for row in rows)
+
+
 def test_duplicate_placement_rows_are_summed():
   csv_text = """
 Advertiser Currency,Placement (All),Impressions,Clicks,Revenue (Advertiser Currency),TrueView: Views

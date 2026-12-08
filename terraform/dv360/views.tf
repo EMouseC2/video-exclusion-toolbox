@@ -1,33 +1,52 @@
 locals {
   dv360_dataset = "${var.project_id}.${var.bq_dataset}"
 
-  # Old Bid Manager footer rows are already stored: empty currency and empty
-  # placement, sometimes unattributed=TRUE, holding the grand total. Drop them
-  # here. Do not delete the base tables. A currency plus a real placement,
-  # including the unattributed bucket youtube.com, stays. That row is not the
-  # grand total; summing it with per-video rows counts only traffic Bid Manager
-  # did not attribute to a video URL.
+  # A stored footer has no real placement. Currency, URL, and id are all empty
+  # or an exact total label (Total, Toplam, Genel toplam). Channel names are
+  # not tested: "Totally Handy", "filtresizgunlugum", and names ending in ":"
+  # are real channels and stay, including when impressions is set. Do not
+  # prefix-match those names. youtube.com stays; it is the unattributed bucket,
+  # not the grand total. Do not delete the base tables.
   report_total_labels = "'total', 'totals', 'grand total', 'toplam', 'genel toplam'"
 
   video_report_not_footer = <<-EOT
     NOT (
-      (currency IS NULL OR TRIM(IFNULL(currency, '')) = '')
-      AND (placement_url IS NULL OR TRIM(IFNULL(placement_url, '')) = '')
-      AND (video_id IS NULL OR TRIM(IFNULL(video_id, '')) = '')
+      (
+        currency IS NULL
+        OR TRIM(IFNULL(currency, '')) = ''
+        OR LOWER(TRIM(currency)) IN (${local.report_total_labels})
+      )
+      AND (
+        placement_url IS NULL
+        OR TRIM(IFNULL(placement_url, '')) = ''
+        OR LOWER(TRIM(placement_url)) IN (${local.report_total_labels})
+      )
+      AND (
+        video_id IS NULL
+        OR TRIM(IFNULL(video_id, '')) = ''
+        OR LOWER(TRIM(video_id)) IN (${local.report_total_labels})
+      )
     )
-    AND LOWER(TRIM(IFNULL(placement_url, ''))) NOT IN (${local.report_total_labels})
-    AND LOWER(TRIM(IFNULL(video_id, ''))) NOT IN (${local.report_total_labels})
   EOT
 
   channel_report_not_footer = <<-EOT
     NOT (
-      (currency IS NULL OR TRIM(IFNULL(currency, '')) = '')
-      AND (channel_url IS NULL OR TRIM(IFNULL(channel_url, '')) = '')
-      AND (channel_id IS NULL OR TRIM(IFNULL(channel_id, '')) = '')
+      (
+        currency IS NULL
+        OR TRIM(IFNULL(currency, '')) = ''
+        OR LOWER(TRIM(currency)) IN (${local.report_total_labels})
+      )
+      AND (
+        channel_url IS NULL
+        OR TRIM(IFNULL(channel_url, '')) = ''
+        OR LOWER(TRIM(channel_url)) IN (${local.report_total_labels})
+      )
+      AND (
+        channel_id IS NULL
+        OR TRIM(IFNULL(channel_id, '')) = ''
+        OR LOWER(TRIM(channel_id)) IN (${local.report_total_labels})
+      )
     )
-    AND LOWER(TRIM(IFNULL(channel_url, ''))) NOT IN (${local.report_total_labels})
-    AND LOWER(TRIM(IFNULL(channel_id, ''))) NOT IN (${local.report_total_labels})
-    AND LOWER(TRIM(IFNULL(channel_name, ''))) NOT IN (${local.report_total_labels})
   EOT
 }
 
