@@ -47,10 +47,15 @@ logger = get_service_logger()
 
 GOOGLE_CLOUD_PROJECT = os.environ.get('GOOGLE_CLOUD_PROJECT', '')
 BIGQUERY_DATASET = os.environ.get('VID_EXCL_BIGQUERY_DATASET', '')
-GEMINI_MODEL = os.environ.get('VET_GEMINI_MODEL', 'gemini-2.5-flash')
+GEMINI_MODEL = os.environ.get('VET_GEMINI_MODEL', 'gemini-3.5-flash')
 GEMINI_LOCATION = os.environ.get('VET_GEMINI_LOCATION', 'europe-west2')
 CONTENT_TABLE = 'channel_content_class'
 VIDEO_TYPE_TABLE = 'channel_video_type'
+# MERGE orders staging rows by this column. It must exist on that table.
+TIMESTAMP_COLUMNS = {
+    CONTENT_TABLE: 'classified_at',
+    VIDEO_TYPE_TABLE: 'datetime_updated',
+}
 
 REQUEST_SCHEMA_KEYS = ('reclassify',)
 
@@ -96,6 +101,7 @@ def _upsert(client: bigquery.Client, table_name: str, records: list[dict]) -> No
       table_name=table_name,
       key_columns=['channel_id'],
       partition_date=None,
+      timestamp_column=TIMESTAMP_COLUMNS[table_name],
       logger=logger,
   )
   buffer.close()
@@ -319,7 +325,7 @@ def sample_candidate_channels(
     http_fetch=_http_fetch,
     now_iso: Optional[str] = None,
 ) -> int:
-  """Samples uploads for stale candidate channels, stopping at the unit cap."""
+  """Samples keyword matches that are not made for kids, highest impressions first."""
   if max_units is None:
     max_units = youtube_max_units()
   refresh_days = _int_env('VET_SHORTS_REFRESH_DAYS', 7)

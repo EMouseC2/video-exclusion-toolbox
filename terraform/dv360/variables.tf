@@ -163,8 +163,8 @@ variable "channel_allowlist" {
 
 variable "gemini_model" {
   type        = string
-  description = "Vertex AI Gemini model for channel content class. One call per uncached keyword-matched channel."
-  default     = "gemini-2.5-flash"
+  description = "Vertex AI Gemini model for channel content class. gemini-3.5-flash is available in europe-west2. One call per uncached keyword-matched channel."
+  default     = "gemini-3.5-flash"
 }
 
 variable "gemini_location" {

@@ -56,6 +56,36 @@ def test_sheet_view_columns_and_kids_priority():
   assert "NOT is_short" in sheet
 
 
+def _render_allowlist_sql(tokens: list[str]) -> str:
+  """Applies the same empty and non-empty branches as views.tf."""
+  text = (
+      pathlib.Path(__file__).resolve().parents[1] / 'views.tf'
+  ).read_text(encoding='utf-8')
+  block = text.split('manual_allowlist_sql = (', 1)[1].split('\n}', 1)[0]
+  empty = 'SELECT token FROM UNNEST(CAST([] AS ARRAY<STRING>)) AS token'
+  assert empty in block
+  assert 'WHERE FALSE' not in block
+  cleaned = [item.strip() for item in tokens if item.strip()]
+  if not cleaned:
+    return empty
+  quoted = ', '.join("'" + item.replace("'", "''") + "'" for item in cleaned)
+  assert 'SELECT token FROM UNNEST([%s]) AS token' in block
+  return f'SELECT token FROM UNNEST([{quoted}]) AS token'
+
+
+def test_manual_allowlist_sql_empty_and_nonempty():
+  empty = _render_allowlist_sql([])
+  assert empty == (
+      'SELECT token FROM UNNEST(CAST([] AS ARRAY<STRING>)) AS token'
+  )
+  assert 'WHERE' not in empty
+  titled = _render_allowlist_sql(["Yargı", "Didem Arslan Yılmaz'la Vazgeçme"])
+  assert titled.startswith('SELECT token FROM UNNEST([')
+  assert "'Yargı'" in titled
+  assert "Yılmaz''la" in titled
+  assert 'WHERE' not in titled
+
+
 def test_allowlist_view_holds_series_and_shorts_but_not_kids():
   text = _KEYWORD.read_text(encoding='utf-8')
   base = _between(

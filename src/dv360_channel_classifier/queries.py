@@ -66,10 +66,15 @@ def keyword_channels_sql(
 
 
 def video_type_channels_sql(project_id: str, dataset_id: str) -> str:
-  """Keyword matches and made-for-kids channels whose sample is stale."""
+  """Keyword matches that are not made for kids, highest 7d impressions first.
+
+  Made-for-kids channels are skipped: the kids rule already keeps them, so
+  the quota is spent on keyword candidates. ``LIMIT`` is the unit cap.
+  """
   channel = quote_table(project_id, dataset_id, 'youtube_channel')
   detection = quote_table(project_id, dataset_id, 'detection')
   cache = quote_table(project_id, dataset_id, 'channel_video_type')
+  report = quote_table(project_id, dataset_id, 'DV360ReportChannelAggregated')
   return f"""
     SELECT c.channel_id, c.uploads_playlist_id
     FROM (
@@ -80,20 +85,27 @@ def video_type_channels_sql(project_id: str, dataset_id: str) -> str:
         PARTITION BY channel_id ORDER BY datetime_updated DESC
       ) = 1
     ) AS c
-    WHERE (
-      c.channel_id IN (
-        SELECT entity_id
-        FROM {detection}
-        WHERE entity_type = 'channel' AND retracted_at IS NULL
+    JOIN (
+      SELECT DISTINCT entity_id
+      FROM {detection}
+      WHERE entity_type = 'channel' AND retracted_at IS NULL
+    ) AS d
+      ON d.entity_id = c.channel_id
+    LEFT JOIN (
+      SELECT channel_id, SUM(impressions) AS impressions_7d
+      FROM {report}
+      WHERE channel_id IS NOT NULL AND TRIM(channel_id) != ''
+      GROUP BY channel_id
+    ) AS i
+      ON i.channel_id = c.channel_id
+    WHERE IFNULL(c.made_for_kids, FALSE) = FALSE
+      AND c.channel_id NOT IN (
+        SELECT channel_id
+        FROM {cache}
+        WHERE datetime_updated >= TIMESTAMP_SUB(
+          CURRENT_TIMESTAMP(), INTERVAL @refresh_days DAY
+        )
       )
-      OR c.made_for_kids IS TRUE
-    )
-    AND c.channel_id NOT IN (
-      SELECT channel_id
-      FROM {cache}
-      WHERE datetime_updated >= TIMESTAMP_SUB(
-        CURRENT_TIMESTAMP(), INTERVAL @refresh_days DAY
-      )
-    )
+    ORDER BY IFNULL(i.impressions_7d, 0) DESC
     LIMIT @max_channels
   """

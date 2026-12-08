@@ -56,7 +56,7 @@ locals {
   ]
   manual_allowlist_sql = (
     length(local.channel_allowlist_tokens) == 0
-    ? "SELECT CAST(NULL AS STRING) AS token WHERE FALSE"
+    ? "SELECT token FROM UNNEST(CAST([] AS ARRAY<STRING>)) AS token"
     : format(
       "SELECT token FROM UNNEST([%s]) AS token",
       join(", ", [

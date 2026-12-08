@@ -13,12 +13,16 @@
 # limitations under the License.
 """SQL shape and a mocked classifier run."""
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from dv360_channel_classifier import main
 from dv360_channel_classifier.queries import keyword_channels_sql
 from dv360_channel_classifier.queries import video_type_channels_sql
+
+_SCHEMAS = Path(__file__).resolve().parents[3] / 'bq_schemas'
 
 
 def test_keyword_sql_is_limited_to_uncached_channel_matches():
@@ -35,12 +39,41 @@ def test_reclassify_ignores_the_cache():
   assert 'channel_content_class' not in statement
 
 
-def test_video_type_sql_includes_kids_and_a_weekly_cache():
+def test_video_type_sql_skips_kids_and_orders_by_impressions():
   statement = video_type_channels_sql('p', 'd')
-  assert 'made_for_kids IS TRUE' in statement
+  assert 'IFNULL(c.made_for_kids, FALSE) = FALSE' in statement
+  assert 'made_for_kids IS TRUE' not in statement
+  assert 'ORDER BY IFNULL(i.impressions_7d, 0) DESC' in statement
+  assert statement.index('ORDER BY') < statement.index('LIMIT @max_channels')
   assert 'channel_video_type' in statement
   assert 'INTERVAL @refresh_days DAY' in statement
   assert "entity_type = 'channel'" in statement
+
+
+def test_upsert_timestamp_column_matches_table_schema(monkeypatch):
+  """MERGE orders by a column that exists on that table."""
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  seen = []
+
+  def _capture(**kwargs):
+    seen.append(kwargs)
+
+  monkeypatch.setattr(main, 'upsert_ndjson_to_bq', _capture)
+  main._upsert(mock.Mock(), 'channel_content_class', [{'channel_id': 'UC1'}])
+  main._upsert(mock.Mock(), 'channel_video_type', [{'channel_id': 'UC2'}])
+  assert [item['table_name'] for item in seen] == [
+      'channel_content_class',
+      'channel_video_type',
+  ]
+  for item in seen:
+    schema = json.loads(
+        (_SCHEMAS / f"{item['table_name']}.json").read_text(encoding='utf-8')
+    )
+    names = {field['name'] for field in schema}
+    assert item['timestamp_column'] in names
+  assert seen[0]['timestamp_column'] == 'classified_at'
+  assert seen[1]['timestamp_column'] == 'datetime_updated'
 
 
 def test_classify_keyword_channels_caches_a_parsed_label(monkeypatch):
