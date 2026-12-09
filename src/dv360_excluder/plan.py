@@ -23,7 +23,14 @@ import io
 import re
 from typing import Iterable, Optional
 
-ALLOWED_ADVERTISERS = frozenset({'6791933647'})
+# Slack summary order. Display names are read from the DV360 API, not hardcoded.
+DEFAULT_ADVERTISER_IDS = (
+    '6791933647',
+    '6791913770',
+    '6792170618',
+    '6791937547',
+)
+ALLOWED_ADVERTISERS = frozenset(DEFAULT_ADVERTISER_IDS)
 TARGETING_TYPE = 'TARGETING_TYPE_YOUTUBE_CHANNEL'
 # Client batch size. The v5 editAssignedTargetingOptions page does not state
 # a maximum number of YouTube channels per request.
@@ -37,9 +44,23 @@ class AdvertiserNotAllowed(ValueError):
   """Raised when the advertiser is outside the write allowlist."""
 
 
-def assert_advertiser_allowed(advertiser_id: str) -> str:
+def configured_advertiser_ids(raw: Optional[str] = None) -> tuple[str, ...]:
+  """Ordered allowlist. Empty config keeps the FLO Group default."""
+  text = DEFAULT_ADVERTISER_IDS if raw is None else raw
+  if isinstance(text, str):
+    ids = tuple(part.strip() for part in text.split(',') if part.strip())
+  else:
+    ids = tuple(str(part).strip() for part in text if str(part).strip())
+  return ids or DEFAULT_ADVERTISER_IDS
+
+
+def assert_advertiser_allowed(
+    advertiser_id: str,
+    allowlist: Optional[Iterable[str]] = None,
+) -> str:
   cleaned = str(advertiser_id or '').strip()
-  if cleaned not in ALLOWED_ADVERTISERS:
+  allowed = frozenset(allowlist) if allowlist is not None else ALLOWED_ADVERTISERS
+  if cleaned not in allowed:
     raise AdvertiserNotAllowed(
         f'Advertiser {cleaned or "(empty)"} is not in the write allowlist.'
     )

@@ -435,7 +435,8 @@ resource "google_cloud_run_service_iam_member" "invoker" {
       exclusions = google_cloudfunctions2_function.exclusions_fetcher.name
       channel    = google_cloudfunctions2_function.yt_channel_fetcher.name
       keyword    = google_cloudfunctions2_function.keyword_matcher.name
-      classifier = google_cloudfunctions2_function.channel_classifier.name
+      classifier    = google_cloudfunctions2_function.channel_classifier.name
+      exclusion_ops = google_cloudfunctions2_function.exclusion_ops.name
     },
     var.youtube_video_enabled ? {
       video = google_cloudfunctions2_function.yt_video_fetcher[0].name

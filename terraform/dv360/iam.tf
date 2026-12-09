@@ -91,6 +91,7 @@ resource "time_sleep" "after_iam" {
     google_service_account_iam_member.pubsub_token_creator,
     google_service_account_iam_member.gcf_act_as,
     google_secret_manager_secret_iam_member.youtube_api_key,
+    google_secret_manager_secret_iam_member.slack_webhook,
   ]
   create_duration = "60s"
 }

@@ -5,7 +5,12 @@ region                 = "europe-west2"
 bq_dataset             = "video_exclusion_toolbox_dv360"
 config_sheet_id        = ""
 dv360_sa_key_secret_id = "dv360-sa-key"
-dv360_advertiser_ids   = "6791933647"
+# Report, classification, and writes. Order is the Slack order.
+# Display names are read from the DV360 API. Partner 6791244716.
+dv360_advertiser_ids       = "6791933647,6791913770,6792170618,6791937547"
+dv360_write_advertiser_ids = "6791933647,6791913770,6792170618,6791937547"
+# Writer jobs stay paused until this is set false on purpose.
+exclusion_writer_paused    = true
 dv360_lookback_days    = 7
 dv360_channel_query_id = "1830460863"
 dv360_video_query_id   = "1830461518"

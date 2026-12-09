@@ -29,8 +29,44 @@ variable "dv360_sa_key_secret_id" {
 
 variable "dv360_advertiser_ids" {
   type        = string
-  description = "Comma-separated DV360 advertiser ids used when the config sheet is empty. Example: 6791933647."
-  default     = ""
+  description = "Comma-separated DV360 advertiser ids used when the config sheet is empty. Order is the Slack order. Display names are read from the API."
+  default     = "6791933647,6791913770,6792170618,6791937547"
+}
+
+variable "dv360_write_advertiser_ids" {
+  type        = string
+  description = "Advertisers the exclusion writer may change, in Slack order. Any other id is rejected. Names come from advertisers.get."
+  default     = "6791933647,6791913770,6792170618,6791937547"
+}
+
+variable "exclusion_writer_paused" {
+  type        = bool
+  description = "When true, the daily add, Slack summary, and monthly audit stay paused even if scheduler_paused is false."
+  default     = true
+}
+
+variable "exclusion_sheet_id" {
+  type        = string
+  description = "Spreadsheet for per-advertiser Aday, Çocuk, Muaf tabs and the Özet tab. Share it with the runtime service account."
+  default     = "1ebiQsqQxuQrGYjK4rqvkGU6f63WNcIfR2NhHn12ZYxg"
+}
+
+variable "dv360_slack_secret_id" {
+  type        = string
+  description = "Secret Manager id for the Slack webhook URL or bot token. Terraform creates the container only."
+  default     = "dv360-slack-webhook"
+}
+
+variable "dv360_slack_channel_id" {
+  type        = string
+  description = "Slack channel used when the secret is a bot token."
+  default     = "C0CQZLMS3MX"
+}
+
+variable "dv360_monthly_delete_cap" {
+  type        = number
+  description = "Monthly audit deletes nothing when more exempt channels than this would be removed."
+  default     = 500
 }
 
 variable "dv360_lookback_days" {
@@ -151,7 +187,7 @@ variable "keyword_min_keyword_retention_ratio" {
 
 variable "scheduler_paused" {
   type        = bool
-  description = "When true, the advertiser, keyword-match, and channel-classifier scheduler jobs are applied paused."
+  description = "When true, the read-only advertiser, keyword-match, and channel-classifier jobs are applied paused. The exclusion writer stays paused unless exclusion_writer_paused is also false."
   default     = false
 }
 

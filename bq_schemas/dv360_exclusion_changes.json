@@ -1,0 +1,40 @@
+[
+  {
+    "name": "advertiser_id",
+    "type": "STRING",
+    "mode": "REQUIRED"
+  },
+  {
+    "name": "channel_id",
+    "type": "STRING",
+    "mode": "REQUIRED"
+  },
+  {
+    "name": "assigned_targeting_option_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "DV360 id needed to delete the option later."
+  },
+  {
+    "name": "action",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "add or delete."
+  },
+  {
+    "name": "reason",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "exclude reason or the exemption that caused a delete."
+  },
+  {
+    "name": "event_time",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED"
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  }
+]
