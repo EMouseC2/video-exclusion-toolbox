@@ -47,8 +47,14 @@ variable "exclusion_writer_paused" {
 
 variable "exclusion_sheet_id" {
   type        = string
-  description = "Spreadsheet for per-advertiser Aday, Çocuk, Muaf tabs and the Özet tab. Share it with the runtime service account."
+  description = "Spreadsheet with shared Aday, Çocuk, and Muaf tabs, plus Özet rows per display name. Share it with the runtime service account."
   default     = "1ebiQsqQxuQrGYjK4rqvkGU6f63WNcIfR2NhHn12ZYxg"
+}
+
+variable "slack_enabled" {
+  type        = bool
+  description = "When true and the Slack secret has a version, summaries are posted. Otherwise the prepared text is stored in daily_summary for an external sender."
+  default     = false
 }
 
 variable "dv360_slack_secret_id" {
@@ -65,7 +71,7 @@ variable "dv360_slack_channel_id" {
 
 variable "dv360_monthly_delete_cap" {
   type        = number
-  description = "Monthly audit deletes nothing when more exempt channels than this would be removed."
+  description = "Monthly audit deletes nothing when more than this many distinct channels would leave the shared list."
   default     = 500
 }
 

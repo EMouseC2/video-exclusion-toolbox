@@ -1,0 +1,64 @@
+[
+  {
+    "name": "summary_date",
+    "type": "DATE",
+    "mode": "REQUIRED",
+    "description": "Europe/Istanbul date of the summary."
+  },
+  {
+    "name": "brand",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Ortak liste, or the advertiser display name from the DV360 API."
+  },
+  {
+    "name": "advertiser_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Null on the shared-list row. Set on each brand row."
+  },
+  {
+    "name": "added",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "removed",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "total",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "impression_share",
+    "type": "FLOAT",
+    "mode": "NULLABLE",
+    "description": "Share of that brand's last-7-day channel impressions. Null when the brand had no delivery."
+  },
+  {
+    "name": "note",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "yayın yok, or a short error. The secret value is never stored."
+  },
+  {
+    "name": "slack_text",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Prepared Slack message. An external job can send this when Slack is off."
+  },
+  {
+    "name": "mode",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "daily or monthly."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  }
+]

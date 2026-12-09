@@ -51,6 +51,28 @@ def manual_removals(
   return sorted(gone - set(removed_by_us))
 
 
+def blocked_ids(
+    common_suppressed: Iterable[str],
+    manual_suppressed: Iterable[str],
+) -> set[str]:
+  """Common monthly holds plus one advertiser's manual deletes."""
+  return set(common_suppressed) | set(manual_suppressed)
+
+
+def active_common_list(
+    candidates: list[dict],
+    open_ids: Iterable[str],
+    common_suppressed: Iterable[str],
+) -> list[dict]:
+  """Shared exclusion list. Closed and commonly held channels stay off it."""
+  open_set = set(open_ids)
+  held = set(common_suppressed)
+  return [
+      row for row in candidates
+      if row['channel_id'] in open_set and row['channel_id'] not in held
+  ]
+
+
 def channels_to_add(
     candidates: list[dict],
     live_negative: Iterable[str],

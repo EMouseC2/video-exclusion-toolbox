@@ -2,20 +2,20 @@
   {
     "name": "advertiser_id",
     "type": "STRING",
-    "mode": "REQUIRED",
-    "description": "DV360 advertiser. Suppression is never shared across advertisers."
+    "mode": "NULLABLE",
+    "description": "Null means the hold applies to every advertiser (monthly exemption). A value is one advertiser's manual delete."
   },
   {
     "name": "channel_id",
     "type": "STRING",
     "mode": "REQUIRED",
-    "description": "YouTube channel id that must not be added again for this advertiser."
+    "description": "YouTube channel id that must not be added again."
   },
   {
     "name": "reason",
     "type": "STRING",
     "mode": "REQUIRED",
-    "description": "manual_delete or monthly_exempt."
+    "description": "monthly_exempt (common) or manual_delete (one advertiser)."
   },
   {
     "name": "run_id",

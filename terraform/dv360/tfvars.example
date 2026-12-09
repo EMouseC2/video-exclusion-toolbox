@@ -11,6 +11,8 @@ dv360_advertiser_ids       = "6791933647,6791913770,6792170618,6791937547"
 dv360_write_advertiser_ids = "6791933647,6791913770,6792170618,6791937547"
 # Writer jobs stay paused until this is set false on purpose.
 exclusion_writer_paused    = true
+# Summaries stay in BigQuery daily_summary until this is true and the secret has a version.
+slack_enabled              = false
 dv360_lookback_days    = 7
 dv360_channel_query_id = "1830460863"
 dv360_video_query_id   = "1830461518"

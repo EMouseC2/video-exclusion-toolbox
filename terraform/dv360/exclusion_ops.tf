@@ -63,7 +63,7 @@ resource "google_bigquery_table" "channel_suppression" {
   dataset_id          = google_bigquery_dataset.dv360.dataset_id
   table_id            = "dv360_channel_suppression"
   deletion_protection = true
-  description         = "Channels that must not be added again for one advertiser. Keyed by advertiser_id."
+  description         = "Never-readd holds. Null advertiser_id is the shared monthly exemption. A set advertiser_id is one brand's manual delete."
   schema              = file("${path.module}/../../bq_schemas/dv360_channel_suppression.json")
 }
 
@@ -83,6 +83,15 @@ resource "google_bigquery_table" "negative_snapshot" {
   deletion_protection = true
   description         = "Per-advertiser snapshot of the live negative YouTube channel list."
   schema              = file("${path.module}/../../bq_schemas/dv360_negative_snapshot.json")
+}
+
+resource "google_bigquery_table" "daily_summary" {
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.dv360.dataset_id
+  table_id            = "daily_summary"
+  deletion_protection = true
+  description         = "Prepared daily and monthly summaries. slack_text is what an external job can send when Slack is off."
+  schema              = file("${path.module}/../../bq_schemas/dv360_daily_summary.json")
 }
 
 resource "google_secret_manager_secret" "slack_webhook" {
@@ -119,6 +128,7 @@ resource "google_cloudfunctions2_function" "exclusion_ops" {
       YOUTUBE_API_KEY_SECRET     = var.youtube_api_key_secret_id
       DV360_WRITE_ADVERTISER_IDS = var.dv360_write_advertiser_ids
       DV360_SLACK_SECRET         = google_secret_manager_secret.slack_webhook.secret_id
+      DV360_SLACK_ENABLED        = var.slack_enabled ? "true" : "false"
       DV360_SLACK_CHANNEL_ID     = var.dv360_slack_channel_id
       DV360_MONTHLY_DELETE_CAP   = tostring(var.dv360_monthly_delete_cap)
       VET_EXCLUSION_SHEET_ID     = var.exclusion_sheet_id
@@ -145,6 +155,7 @@ resource "google_cloudfunctions2_function" "exclusion_ops" {
     google_bigquery_table.channel_suppression,
     google_bigquery_table.exclusion_changes,
     google_bigquery_table.negative_snapshot,
+    google_bigquery_table.daily_summary,
     google_secret_manager_secret_iam_member.slack_webhook,
   ]
 }

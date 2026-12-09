@@ -24,6 +24,8 @@ from typing import Any, Optional
 
 import flask
 import functions_framework
+from dv360_exclusion_ops.plan import active_common_list
+from dv360_exclusion_ops.plan import blocked_ids
 from dv360_exclusion_ops.plan import channels_to_add
 from dv360_exclusion_ops.plan import impression_share
 from dv360_exclusion_ops.plan import manual_removals
@@ -83,6 +85,54 @@ def run_daily(
       'added': len(applied) if not dry_run else len(decision['add']),
       'total': len(live_ids) + (0 if dry_run else len(applied)),
       'impression_share': impression_share(added_impressions, total_impressions),
+      'no_delivery': total_impressions == 0,
+  }
+
+
+def run_shared(
+    advertiser_ids: list[str],
+    *,
+    candidates: list[dict],
+    live_by_advertiser: dict[str, set[str]],
+    common_suppressed: set[str],
+    manual_by_advertiser: dict[str, set[str]],
+    open_ids: set[str],
+    previous_by_advertiser: dict[str, set[str]],
+    deletes_by_advertiser: dict[str, set[str]],
+    impressions_by_advertiser: dict[str, float],
+    dry_run: bool,
+    apply_fn=None,
+) -> dict:
+  """Applies one candidate list to every advertiser. Missing ids are the only adds."""
+  common_rows = active_common_list(candidates, open_ids, common_suppressed)
+  results = []
+  for advertiser_id in advertiser_ids:
+    total = impressions_by_advertiser.get(advertiser_id, 0)
+    result = run_daily(
+        advertiser_id,
+        candidates=candidates,
+        live_ids=set(live_by_advertiser.get(advertiser_id, set())),
+        suppressed=blocked_ids(
+            common_suppressed, manual_by_advertiser.get(advertiser_id, set())
+        ),
+        open_ids=open_ids,
+        previous_live=set(previous_by_advertiser.get(advertiser_id, set())),
+        our_deletes=set(deletes_by_advertiser.get(advertiser_id, set())),
+        dry_run=dry_run,
+        apply_fn=(
+            None if apply_fn is None else (lambda rows, adv=advertiser_id: apply_fn(adv, rows))
+        ),
+        total_impressions=total,
+    )
+    results.append(result)
+  added_ids = set()
+  for result in results:
+    source = result['applied'] if not dry_run else result['add']
+    added_ids.update(row['channel_id'] for row in source)
+  return {
+      'common': {'added': len(added_ids), 'total': len(common_rows)},
+      'advertisers': results,
+      'common_rows': common_rows,
   }
 
 
@@ -111,6 +161,7 @@ def summary_row(result: dict, display_name: str, error: str = '') -> dict:
       'added': 0 if result.get('dry_run') else result.get('added', 0),
       'total': result.get('total', 0),
       'impression_share': result.get('impression_share'),
+      'no_delivery': result.get('no_delivery', False),
       'error': error,
   }
 
@@ -129,6 +180,67 @@ def monthly_row(advertiser_id: str, display_name: str, result: dict, error: str 
       'sample_names': names,
       'error': error,
   }
+
+
+def summary_records(
+    summary_date: str,
+    mode: str,
+    common: dict,
+    rows: list[dict],
+    message: str,
+    run_id: str,
+) -> list[dict]:
+  """Rows for daily_summary. The Slack text is stored so another job can send it."""
+  records = [{
+      'summary_date': summary_date,
+      'brand': 'Ortak liste',
+      'advertiser_id': None,
+      'added': int(common.get('added') or 0),
+      'removed': int(common.get('removed') or 0),
+      'total': int(common.get('total') or 0),
+      'impression_share': None,
+      'note': common.get('note') or common.get('error') or '',
+      'slack_text': message,
+      'mode': mode,
+      'run_id': run_id,
+  }]
+  for row in rows:
+    records.append({
+        'summary_date': summary_date,
+        'brand': row.get('display_name') or row.get('advertiser_id') or '',
+        'advertiser_id': row.get('advertiser_id'),
+        'added': int(row.get('added') or 0),
+        'removed': int(row.get('removed') or 0),
+        'total': int(row.get('total') or 0),
+        'impression_share': row.get('impression_share'),
+        'note': row.get('error') or ('yayın yok' if row.get('no_delivery') else ''),
+        'slack_text': message,
+        'mode': mode,
+        'run_id': run_id,
+    })
+  return records
+
+
+def deliver_summary(
+    *,
+    slack_enabled: bool,
+    secret: str,
+    message: str,
+    records: list[dict],
+    insert_fn,
+    poster=None,
+) -> str:
+  """Stores the summary in BigQuery. Posts to Slack only when enabled and configured."""
+  insert_fn(records)
+  if not slack_enabled or not (secret or '').strip():
+    if slack_enabled and not (secret or '').strip():
+      logger.error(
+          'Slack secret %s is missing or unreadable. Summary was stored in daily_summary.',
+          SLACK_SECRET_ID,
+      )
+    return 'bigquery'
+  post_slack(secret, message, poster)
+  return 'slack'
 
 
 def slack_text(secret: str) -> str:

@@ -13,6 +13,7 @@
 # limitations under the License.
 """I/O for the exclusion writer. Imported only when a run is not a dry-run plan."""
 
+import datetime
 import os
 import uuid
 from typing import Any
@@ -21,15 +22,15 @@ from dv360_exclusion_ops.plan import impression_share
 from dv360_exclusion_ops.main import SLACK_SECRET_ID
 from dv360_exclusion_ops.main import advertiser_order
 from dv360_exclusion_ops.main import change_row
+from dv360_exclusion_ops.main import deliver_summary
 from dv360_exclusion_ops.main import load_slack_secret
-from dv360_exclusion_ops.main import monthly_row
-from dv360_exclusion_ops.main import post_slack
-from dv360_exclusion_ops.main import run_daily
+from dv360_exclusion_ops.slack import reason_counts
 from dv360_exclusion_ops.main import run_monthly
+from dv360_exclusion_ops.main import run_shared
+from dv360_exclusion_ops.main import summary_records
 from dv360_exclusion_ops.main import summary_row
 from dv360_exclusion_ops.sheets import candidate_values
 from dv360_exclusion_ops.sheets import summary_values
-from dv360_exclusion_ops.sheets import tab_name
 from dv360_exclusion_ops.slack import daily_summary
 from dv360_exclusion_ops.slack import monthly_summary
 from dv360_excluder.__main__ import build_service
@@ -110,30 +111,36 @@ def _query(client: Any, sql: str, advertiser_id: str) -> list[dict]:
   return [dict(row) for row in job.result()]
 
 
-def load_candidates(client: Any, advertiser_id: str) -> list[dict]:
+def load_candidates(client: Any) -> list[dict]:
+  """One exclusion list. Impressions are already summed across advertisers."""
   project, dataset = _project(), _dataset()
   sql = f"""
-    SELECT
-      b.channel_id,
-      b.title,
-      b.url,
-      b.exclude_reason,
-      r.impressions_7d
-    FROM `{project}.{dataset}.ChannelsToExclude` AS b
-    JOIN (
-      SELECT channel_id, SUM(impressions) AS impressions_7d
-      FROM `{project}.{dataset}.DV360ReportChannelAggregated`
-      WHERE advertiser_id = @advertiser_id
-        AND channel_id IS NOT NULL
-        AND TRIM(channel_id) != ''
-      GROUP BY channel_id
-    ) AS r
-      ON r.channel_id = b.channel_id
+    SELECT channel_id, title, url, exclude_reason, impressions_7d
+    FROM `{project}.{dataset}.ChannelsToExclude`
   """
-  rows = _query(client, sql, advertiser_id)
-  for row in rows:
-    row['advertiser_id'] = advertiser_id
-  return rows
+  job = client.query(sql)
+  return [dict(row) for row in job.result()]
+
+
+def load_suppression(client: Any) -> tuple[set[str], dict[str, set[str]]]:
+  """Common monthly holds, and manual deletes keyed by advertiser."""
+  project, dataset = _project(), _dataset()
+  sql = f"""
+    SELECT advertiser_id, channel_id, reason
+    FROM `{project}.{dataset}.dv360_channel_suppression`
+    WHERE channel_id IS NOT NULL
+  """
+  common: set[str] = set()
+  manual: dict[str, set[str]] = {}
+  for row in client.query(sql).result():
+    channel_id = str(row['channel_id'])
+    advertiser_id = row.get('advertiser_id')
+    reason = str(row.get('reason') or '')
+    if not advertiser_id or reason == 'monthly_exempt':
+      common.add(channel_id)
+    elif reason == 'manual_delete':
+      manual.setdefault(str(advertiser_id), set()).add(channel_id)
+  return common, manual
 
 
 def _total_impressions(client: Any, advertiser_id: str) -> float:
@@ -221,29 +228,6 @@ def write_sheet(sheets: Any, spreadsheet_id: str, titles: dict[str, list[list]])
   ).execute()
 
 
-def _send_slack(message: str) -> None:
-  from google.cloud import secretmanager  # pylint: disable=import-outside-toplevel
-  import requests  # pylint: disable=import-outside-toplevel
-
-  secret_id = os.environ.get('DV360_SLACK_SECRET') or SLACK_SECRET_ID
-  secret = load_slack_secret(
-      secretmanager.SecretManagerServiceClient(), _project(), secret_id
-  )
-  def poster(payload: dict) -> None:
-    if payload['kind'] == 'webhook':
-      response = requests.post(secret, json={'text': payload['text']}, timeout=15)
-    else:
-      response = requests.post(
-          'https://slack.com/api/chat.postMessage',
-          headers={'Authorization': f'Bearer {secret}'},
-          json={'channel': payload['channel'], 'text': payload['text']},
-          timeout=15,
-      )
-    if response.status_code >= 300:
-      raise RuntimeError(f'Slack post failed with HTTP {response.status_code}.')
-  post_slack(secret, message, poster)
-
-
 def execute(payload: dict) -> dict:
   """Runs one scheduler mode. Writes DV360 only when dry_run is false."""
   mode = str(payload.get('mode') or 'daily_add')
@@ -266,33 +250,40 @@ def _daily(service, names, dry_run: bool, run_id: str) -> dict:
   from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
 
   client = bigquery.Client(project=_project())
-  summaries = []
-  added_by = {}
-  for advertiser_id, display_name in names.items():
-    live = live_negative_map(service, advertiser_id)
-    candidates = load_candidates(client, advertiser_id)
-    suppressed = load_id_set(client, 'dv360_channel_suppression', advertiser_id)
-    previous = _latest_snapshot(client, advertiser_id)
-    deletes = _our_deletes(client, advertiser_id)
-    open_ids = set()
-    if candidates:
-      from dv360_exclusion_ops.youtube import youtube_service  # pylint: disable=import-outside-toplevel
-      open_ids = open_channel_ids(
-          youtube_service(), [row['channel_id'] for row in candidates]
-      )
-    result = run_daily(
-        advertiser_id,
-        candidates=candidates,
-        live_ids=set(live),
-        suppressed=suppressed,
-        open_ids=open_ids,
-        previous_live=previous,
-        our_deletes=deletes,
-        dry_run=dry_run,
-        apply_fn=lambda rows, adv=advertiser_id: _apply_add(service, client, adv, rows, run_id),
-        total_impressions=_total_impressions(client, advertiser_id),
+  candidates = load_candidates(client)
+  common_suppressed, manual = load_suppression(client)
+  open_ids = set()
+  if candidates:
+    from dv360_exclusion_ops.youtube import youtube_service  # pylint: disable=import-outside-toplevel
+    open_ids = open_channel_ids(
+        youtube_service(), [row['channel_id'] for row in candidates]
     )
-    if not dry_run:
+  live_maps = {}
+  previous_by = {}
+  deletes_by = {}
+  impressions = {}
+  for advertiser_id in names:
+    live_maps[advertiser_id] = live_negative_map(service, advertiser_id)
+    previous_by[advertiser_id] = _latest_snapshot(client, advertiser_id)
+    deletes_by[advertiser_id] = _our_deletes(client, advertiser_id)
+    impressions[advertiser_id] = _total_impressions(client, advertiser_id)
+  planned = run_shared(
+      list(names),
+      candidates=candidates,
+      live_by_advertiser={adv: set(mapped) for adv, mapped in live_maps.items()},
+      common_suppressed=common_suppressed,
+      manual_by_advertiser=manual,
+      open_ids=open_ids,
+      previous_by_advertiser=previous_by,
+      deletes_by_advertiser=deletes_by,
+      impressions_by_advertiser=impressions,
+      dry_run=dry_run,
+      apply_fn=lambda adv, rows: _apply_add(service, client, adv, rows, run_id),
+  )
+  summaries = []
+  if not dry_run:
+    for result in planned['advertisers']:
+      advertiser_id = result['advertiser_id']
       manual_rows = [{
           'advertiser_id': advertiser_id,
           'channel_id': channel_id,
@@ -300,7 +291,7 @@ def _daily(service, names, dry_run: bool, run_id: str) -> dict:
           'run_id': run_id,
       } for channel_id in result['manual_removals']]
       insert_rows(client, 'dv360_channel_suppression', manual_rows)
-      snapshot = dict(live)
+      snapshot = dict(live_maps[advertiser_id])
       for row in result['applied']:
         snapshot[row['channel_id']] = row['assigned_targeting_option_id']
       taken_at = change_row(advertiser_id, '', '', 'add', '', run_id)['event_time']
@@ -311,11 +302,16 @@ def _daily(service, names, dry_run: bool, run_id: str) -> dict:
           'run_id': run_id,
           'snapshot_time': taken_at,
       } for channel_id, option_id in snapshot.items()])
-    summaries.append(summary_row(result, display_name))
-    added_by[advertiser_id] = result['add']
-  if not dry_run:
-    _write_summary_sheet(names, summaries, added_by)
-  return {'status': 'Success', 'mode': 'daily_add', 'dry_run': dry_run, 'run_id': run_id}
+      summaries.append(summary_row(result, names[advertiser_id]))
+    _write_summary_sheet(summaries, planned['common_rows'])
+  return {
+      'status': 'Success',
+      'mode': 'daily_add',
+      'dry_run': dry_run,
+      'run_id': run_id,
+      'common_total': planned['common']['total'],
+      'common_added': planned['common']['added'],
+  }
 
 
 def _summary(service, names) -> dict:
@@ -352,16 +348,29 @@ def _summary(service, names) -> dict:
       AND added.channel_id = report.channel_id
     GROUP BY report.advertiser_id
   """
-  added = {
-      str(row['advertiser_id']): int(row['added'])
-      for row in client.query(added_sql).result()
-  }
-  shares = {
-      str(row['advertiser_id']): impression_share(
-          float(row['added_impressions'] or 0),
-          float(row['total_impressions'] or 0),
-      )
-      for row in client.query(share_sql).result()
+  added_rows = list(client.query(added_sql).result())
+  added = {str(row['advertiser_id']): int(row['added']) for row in added_rows}
+  distinct_sql = f"""
+    SELECT COUNT(DISTINCT channel_id) AS added
+    FROM `{project}.{dataset}.dv360_exclusion_changes`
+    WHERE action = 'add'
+      AND DATE(event_time, 'Europe/Istanbul') = CURRENT_DATE('Europe/Istanbul')
+  """
+  distinct = list(client.query(distinct_sql).result())
+  common_added = int(distinct[0]['added'] or 0) if distinct else 0
+  list_sql = f"""
+    SELECT COUNT(*) AS total
+    FROM `{project}.{dataset}.ChannelsToExclude`
+    WHERE channel_id NOT IN (
+      SELECT channel_id
+      FROM `{project}.{dataset}.dv360_channel_suppression`
+      WHERE advertiser_id IS NULL OR reason = 'monthly_exempt'
+    )
+  """
+  listed = list(client.query(list_sql).result())
+  common_total = int(listed[0]['total'] or 0) if listed else 0
+  share_rows = {
+      str(row['advertiser_id']): row for row in client.query(share_sql).result()
   }
   summaries = []
   for advertiser_id, display_name in names.items():
@@ -373,16 +382,22 @@ def _summary(service, names) -> dict:
       logger.error('Daily summary failed for %s: %s', advertiser_id, err)
       error = 'liste okunamadı'
       total = 0
+    report = share_rows.get(advertiser_id)
+    total_impressions = float(report['total_impressions'] or 0) if report else 0
+    added_impressions = float(report['added_impressions'] or 0) if report else 0
     summaries.append({
         'advertiser_id': advertiser_id,
         'display_name': display_name,
         'added': added.get(advertiser_id, 0),
         'total': total,
-        'impression_share': shares.get(advertiser_id),
+        'impression_share': impression_share(added_impressions, total_impressions),
+        'no_delivery': total_impressions == 0,
         'error': error,
     })
-  _send_slack(daily_summary(summaries))
-  return {'status': 'Success', 'mode': 'daily_summary'}
+  common = {'added': common_added, 'total': common_total}
+  text = daily_summary(summaries, common)
+  _publish(client, 'daily', common, summaries, text, str(uuid.uuid4()))
+  return {'status': 'Success', 'mode': 'daily_summary', 'stored': 'daily_summary'}
 
 
 def _apply_add(service, client, advertiser_id, rows, run_id) -> list[dict]:
@@ -405,58 +420,103 @@ def _apply_add(service, client, advertiser_id, rows, run_id) -> list[dict]:
   return applied
 
 
+def _classify_hold(info: dict) -> tuple[bool, str | None]:
+  content_class = info.get('content_class')
+  direct = content_class in {'mustehcen', 'kids', 'kumar'} or bool(
+      info.get('made_for_kids') or info.get('south_asia_source')
+  )
+  if not info or direct:
+    return True, None
+  if info.get('content_allowlisted'):
+    return False, content_class
+  if info.get('manually_allowlisted'):
+    return False, 'manual_allowlist'
+  return True, None
+
+
 def _monthly(service, names, dry_run: bool, run_id: str) -> dict:
   from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
 
   cap = int(os.environ.get('DV360_MONTHLY_DELETE_CAP', '500') or '500')
   client = bigquery.Client(project=_project())
+  live_maps = {
+      advertiser_id: live_negative_map(service, advertiser_id)
+      for advertiser_id in names
+  }
+  union_ids = sorted({channel_id for mapped in live_maps.values() for channel_id in mapped})
+  classified = _load_base(client, union_ids)
+  unique_rows = []
+  for channel_id in union_ids:
+    info = classified.get(channel_id, {})
+    included, hold = _classify_hold(info)
+    unique_rows.append({
+        'channel_id': channel_id,
+        'title': info.get('title') or channel_id,
+        'included': included,
+        'hold_reason': hold,
+    })
+  plan = run_monthly(unique_rows, cap=cap, dry_run=True)
+  removed_ids = {row['channel_id'] for row in plan['removals']}
+  deleted_by = {advertiser_id: [] for advertiser_id in names}
+  if not plan['blocked'] and not dry_run and removed_ids:
+    insert_rows(client, 'dv360_channel_suppression', [{
+        'advertiser_id': None,
+        'channel_id': channel_id,
+        'reason': 'monthly_exempt',
+        'run_id': run_id,
+    } for channel_id in sorted(removed_ids)])
+    for advertiser_id, mapped in live_maps.items():
+      removals = []
+      for channel_id in sorted(removed_ids):
+        option_id = mapped.get(channel_id)
+        if not option_id:
+          continue
+        info = classified.get(channel_id, {})
+        _, hold = _classify_hold(info)
+        removals.append({
+            'channel_id': channel_id,
+            'assigned_targeting_option_id': option_id,
+            'title': info.get('title') or channel_id,
+            'hold_reason': hold,
+        })
+      if removals:
+        deleted_by[advertiser_id] = _apply_delete(
+            service, client, advertiser_id, removals, run_id
+        )
   rows_for_slack = []
-  removed_by = {}
   for advertiser_id, display_name in names.items():
-    live = live_negative_map(service, advertiser_id)
-    classified = _load_base(client, list(live))
-    live_rows = []
-    for channel_id, option_id in live.items():
-      info = classified.get(channel_id, {})
-      content_class = info.get('content_class')
-      direct = content_class in {'mustehcen', 'kids', 'kumar'} or bool(
-          info.get('made_for_kids') or info.get('south_asia_source')
-      )
-      if not info or direct:
-        included = True
-        hold = None
-      elif info.get('content_allowlisted'):
-        included = False
-        hold = content_class
-      elif info.get('manually_allowlisted'):
-        included = False
-        hold = 'manual_allowlist'
-      else:
-        included = True
-        hold = None
-      live_rows.append({
-          'channel_id': channel_id,
-          'assigned_targeting_option_id': option_id,
-          'title': info.get('title') or channel_id,
-          'included': included,
-          'hold_reason': hold,
-      })
-    result = run_monthly(
-        live_rows,
-        cap=cap,
-        dry_run=dry_run,
-        delete_fn=lambda removals, adv=advertiser_id: _apply_delete(
-            service, client, adv, removals, run_id
-        ),
-    )
-    rows_for_slack.append(monthly_row(advertiser_id, display_name, result))
-    if not result.get('blocked'):
-      removed_by[advertiser_id] = result.get('deleted') or []
-  text = monthly_summary(rows_for_slack)
+    held = sum(1 for channel_id in removed_ids if channel_id in live_maps[advertiser_id])
+    remaining = len(live_maps[advertiser_id]) - (0 if dry_run or plan['blocked'] else held)
+    rows_for_slack.append({
+        'advertiser_id': advertiser_id,
+        'display_name': display_name,
+        'removed': 0 if dry_run or plan['blocked'] else held,
+        'total': remaining,
+        'blocked': plan['blocked'],
+        'error': '',
+    })
+  common = {
+      'removed': 0 if dry_run or plan['blocked'] else plan['would_remove'],
+      'blocked': plan['blocked'],
+      'would_remove': plan['would_remove'],
+      'cap': plan['cap'],
+      'reasons': {} if plan['blocked'] else reason_counts(plan['removals']),
+      'sample_names': [
+          str(row.get('title') or row['channel_id']) for row in plan['removals'][:5]
+      ],
+      'total': len(union_ids),
+  }
+  text = monthly_summary(rows_for_slack, common)
   if not dry_run:
-    _send_slack(text)
-    _write_muaf(names, removed_by)
-  return {'status': 'Success', 'mode': 'monthly_audit', 'dry_run': dry_run, 'run_id': run_id}
+    _publish(client, 'monthly', common, rows_for_slack, text, run_id)
+    _write_muaf(plan['removals'] if not plan['blocked'] else [])
+  return {
+      'status': 'Success',
+      'mode': 'monthly_audit',
+      'dry_run': dry_run,
+      'run_id': run_id,
+      'blocked': plan['blocked'],
+  }
 
 
 def _apply_delete(service, client, advertiser_id, removals, run_id) -> list[dict]:
@@ -466,22 +526,14 @@ def _apply_delete(service, client, advertiser_id, removals, run_id) -> list[dict
   for batch in chunked(option_ids, DEFAULT_BATCH_SIZE):
     edit_assigned(service, advertiser_id, delete_edit_body(batch))
     logs = []
-    suppress = []
     for option_id in batch:
       row = by_option[option_id]
       logs.append(change_row(
           advertiser_id, row['channel_id'], option_id, 'delete',
           str(row.get('hold_reason') or 'monthly_exempt'), run_id,
       ))
-      suppress.append({
-          'advertiser_id': advertiser_id,
-          'channel_id': row['channel_id'],
-          'reason': 'monthly_exempt',
-          'run_id': run_id,
-      })
       deleted.append(row)
     insert_rows(client, 'dv360_exclusion_changes', logs)
-    insert_rows(client, 'dv360_channel_suppression', suppress)
   return deleted
 
 
@@ -507,46 +559,85 @@ def _load_base(client, channel_ids: list[str]) -> dict[str, dict]:
   return {str(row['channel_id']): dict(row) for row in job.result()}
 
 
-def _write_muaf(names: dict[str, str], removed_by: dict[str, list]) -> None:
-  sheet_id = os.environ.get('VET_EXCLUSION_SHEET_ID', '').strip()
-  if not sheet_id or not removed_by:
-    return
-  titles = {
-      tab_name(names[advertiser_id], 'Muaf'): candidate_values(rows)
-      for advertiser_id, rows in removed_by.items()
-  }
+def _sheets_client():
   import google.auth  # pylint: disable=import-outside-toplevel
   from googleapiclient import discovery  # pylint: disable=import-outside-toplevel
 
   credentials, _ = google.auth.default(
       scopes=['https://www.googleapis.com/auth/spreadsheets']
   )
-  sheets = discovery.build('sheets', 'v4', credentials=credentials, cache_discovery=False)
-  write_sheet(sheets, sheet_id, titles)
+  return discovery.build('sheets', 'v4', credentials=credentials, cache_discovery=False)
 
 
-def _write_summary_sheet(
-    names: dict[str, str],
-    summaries: list[dict],
-    added_by_advertiser: dict[str, list],
-) -> None:
+def _write_muaf(rows: list[dict]) -> None:
+  sheet_id = os.environ.get('VET_EXCLUSION_SHEET_ID', '').strip()
+  if not sheet_id:
+    return
+  write_sheet(_sheets_client(), sheet_id, {'Muaf': candidate_values(rows)})
+
+
+def _write_summary_sheet(summaries: list[dict], common_rows: list[dict]) -> None:
   sheet_id = os.environ.get('VET_EXCLUSION_SHEET_ID', '').strip()
   if not sheet_id:
     logger.error('VET_EXCLUSION_SHEET_ID is empty. Sheet was not updated.')
     return
-  titles = {'Özet': summary_values(summaries)}
-  for advertiser_id, display_name in names.items():
-    added = added_by_advertiser.get(advertiser_id, [])
-    titles[tab_name(display_name, 'Aday')] = candidate_values(added)
-    titles[tab_name(display_name, 'Çocuk')] = candidate_values([
-        row for row in added
-        if (row.get('exclude_reason') or row.get('reason')) == 'cocuk'
-    ])
-  import google.auth  # pylint: disable=import-outside-toplevel
-  from googleapiclient import discovery  # pylint: disable=import-outside-toplevel
+  kids = [
+      row for row in common_rows
+      if (row.get('exclude_reason') or row.get('reason')) == 'cocuk'
+  ]
+  write_sheet(_sheets_client(), sheet_id, {
+      'Aday': candidate_values(common_rows),
+      'Çocuk': candidate_values(kids),
+      'Özet': summary_values(summaries),
+  })
 
-  credentials, _ = google.auth.default(
-      scopes=['https://www.googleapis.com/auth/spreadsheets']
+
+def _slack_enabled() -> bool:
+  return os.environ.get('DV360_SLACK_ENABLED', '').strip().lower() in {'1', 'true', 'yes'}
+
+
+def _summary_date() -> str:
+  zone = datetime.timezone(datetime.timedelta(hours=3))
+  return datetime.datetime.now(zone).date().isoformat()
+
+
+def _publish(client, mode: str, common: dict, rows: list[dict], message: str, run_id: str) -> str:
+  secret = ''
+  if _slack_enabled():
+    try:
+      from google.cloud import secretmanager  # pylint: disable=import-outside-toplevel
+      secret_id = os.environ.get('DV360_SLACK_SECRET') or SLACK_SECRET_ID
+      secret = load_slack_secret(
+          secretmanager.SecretManagerServiceClient(), _project(), secret_id
+      )
+    except RuntimeError:
+      secret = ''
+  records = summary_records(_summary_date(), mode, common, rows, message, run_id)
+
+  def insert(stored: list[dict]) -> None:
+    insert_rows(client, 'daily_summary', stored)
+
+  return deliver_summary(
+      slack_enabled=_slack_enabled(),
+      secret=secret,
+      message=message,
+      records=records,
+      insert_fn=insert,
+      poster=lambda body: _post(secret, body),
   )
-  sheets = discovery.build('sheets', 'v4', credentials=credentials, cache_discovery=False)
-  write_sheet(sheets, sheet_id, titles)
+
+
+def _post(secret: str, payload: dict) -> None:
+  import requests  # pylint: disable=import-outside-toplevel
+
+  if payload['kind'] == 'webhook':
+    response = requests.post(secret, json={'text': payload['text']}, timeout=15)
+  else:
+    response = requests.post(
+        'https://slack.com/api/chat.postMessage',
+        headers={'Authorization': f'Bearer {secret}'},
+        json={'channel': payload['channel'], 'text': payload['text']},
+        timeout=15,
+    )
+  if response.status_code >= 300:
+    raise RuntimeError(f'Slack post failed with HTTP {response.status_code}.')
