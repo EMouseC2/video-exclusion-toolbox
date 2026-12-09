@@ -21,6 +21,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
 from typing import Any, Optional, TextIO
 
@@ -79,22 +80,65 @@ def edit_assigned(service: Any, advertiser_id: str, body: dict) -> dict:
   )
 
 
-def build_service(secret_id: str, project_id: str) -> Any:
-  """Builds a Display & Video 360 v5 client. Does not log the key."""
+def credentials_from_key_file(path: str, scopes: tuple[str, ...]) -> Any:
+  """Loads a local service account JSON file. The key is not logged."""
+  from google.oauth2 import service_account  # pylint: disable=import-outside-toplevel
+
+  with open(path, encoding='utf-8') as handle:
+    info = json.load(handle)
+  if not isinstance(info, dict) or any(
+      not info.get(field) for field in ('client_email', 'private_key', 'token_uri')
+  ):
+    raise ValueError('Service account key file is missing required fields.')
+  key_info = {
+      'type': info.get('type') or 'service_account',
+      'project_id': info.get('project_id'),
+      'private_key_id': info.get('private_key_id'),
+      'private_key': info.get('private_key'),
+      'client_email': info.get('client_email'),
+      'client_id': info.get('client_id'),
+      'auth_uri': info.get('auth_uri'),
+      'token_uri': info.get('token_uri'),
+      'auth_provider_x509_cert_url': info.get('auth_provider_x509_cert_url'),
+      'client_x509_cert_url': info.get('client_x509_cert_url'),
+  }
+  info.clear()
+  credentials = service_account.Credentials.from_service_account_info(
+      key_info, scopes=list(scopes)
+  )
+  key_info.clear()
+  return credentials
+
+
+def build_service(
+    secret_id: str,
+    project_id: str,
+    key_file: str = '',
+) -> Any:
+  """Builds a Display & Video 360 v5 client. Does not log the key.
+
+  v5 is not in the client library's static discovery documents, so discovery
+  is fetched from Google. ``static_discovery=False`` is also safe for v4.
+  """
   import googleapiclient.discovery  # pylint: disable=import-outside-toplevel
   from dv360_common.auth import DISPLAY_VIDEO_SCOPE  # pylint: disable=import-outside-toplevel
   from dv360_common.auth import load_service_account_credentials  # pylint: disable=import-outside-toplevel
 
-  credentials = load_service_account_credentials(
-      scopes=(DISPLAY_VIDEO_SCOPE,),
-      secret_id=secret_id,
-      project_id=project_id,
-  )
+  scopes = (DISPLAY_VIDEO_SCOPE,)
+  if key_file:
+    credentials = credentials_from_key_file(key_file, scopes)
+  else:
+    credentials = load_service_account_credentials(
+        scopes=scopes,
+        secret_id=secret_id,
+        project_id=project_id,
+    )
   return googleapiclient.discovery.build(
       'displayvideo',
       'v5',
       credentials=credentials,
       cache_discovery=False,
+      static_discovery=False,
   )
 
 
@@ -113,6 +157,38 @@ def _read_log_rows(path: str) -> list[dict[str, str]]:
     return list(reader)
 
 
+def snapshot_negative_channel_count(
+    client: Any,
+    project_id: str,
+    dataset_id: str,
+    advertiser_id: str,
+) -> int:
+  """Counts negative YouTube channels in the dv360_exclusions snapshot."""
+  if not re.fullmatch(r'[A-Za-z0-9_-]+', project_id or ''):
+    raise ValueError('GOOGLE_CLOUD_PROJECT is not a safe BigQuery identifier.')
+  if not re.fullmatch(r'[A-Za-z0-9_-]+', dataset_id or ''):
+    raise ValueError('BigQuery dataset id is not a safe identifier.')
+  query = f"""
+    SELECT COUNT(*) AS n
+    FROM `{project_id}.{dataset_id}.dv360_exclusions`
+    WHERE advertiser_id = @advertiser_id
+      AND exclusion_type = 'YOUTUBE_CHANNEL'
+      AND IFNULL(negative, TRUE)
+  """
+  from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
+
+  job = client.query(
+      query,
+      job_config=bigquery.QueryJobConfig(query_parameters=[
+          bigquery.ScalarQueryParameter(
+              'advertiser_id', 'STRING', advertiser_id
+          ),
+      ]),
+  )
+  row = next(iter(job.result()))
+  return int(row.n)
+
+
 def format_dry_run(
     advertiser_id: str,
     requested: list[str],
@@ -120,6 +196,7 @@ def format_dry_run(
     existing_count: int,
     to_add: list[str],
     batch_size: int,
+    bq_snapshot_count: Optional[int] = None,
 ) -> str:
   batches = chunked(to_add, batch_size)
   report = {
@@ -136,6 +213,13 @@ def format_dry_run(
       'batches': [len(batch) for batch in batches],
       'sample_request': sample_body(to_add),
   }
+  if bq_snapshot_count is not None:
+    report['bq_snapshot_negative_channels'] = bq_snapshot_count
+    if bq_snapshot_count != existing_count:
+      report['bq_check_warning'] = (
+          f'dv360_exclusions snapshot has {bq_snapshot_count} negative'
+          f' YouTube channels; the live list has {existing_count}.'
+      )
   return json.dumps(report, indent=2, ensure_ascii=False)
 
 
@@ -228,7 +312,9 @@ def run(
     raise SystemExit('--rollback and --apply cannot be used together.')
   if args.rollback:
     if service is None:
-      service = build_service(args.secret_id, args.project)
+      service = build_service(
+          args.secret_id, args.project, key_file=getattr(args, 'key_file', '')
+      )
     deleted = rollback(service, args.rollback, args.batch_size)
     print(json.dumps({
         'mode': 'rollback',
@@ -240,12 +326,24 @@ def run(
   csv_text = args.csv_file.read()
   requested, invalid = parse_channel_csv(csv_text)
   if service is None:
-    service = build_service(args.secret_id, args.project)
+    service = build_service(
+        args.secret_id, args.project, key_file=getattr(args, 'key_file', '')
+    )
   existing = negative_channel_ids(
       list_assigned_options(service, advertiser_id)
   )
   to_add = ids_to_add(requested, existing)
   if not args.apply:
+    bq_snapshot = None
+    if getattr(args, 'bq_check', False):
+      bq_snapshot = snapshot_negative_channel_count(
+          _bigquery_client(args.project),
+          args.project,
+          getattr(args, 'bq_dataset', '') or os.environ.get(
+              'VID_EXCL_BIGQUERY_DATASET', ''
+          ),
+          advertiser_id,
+      )
     print(
         format_dry_run(
             advertiser_id,
@@ -254,6 +352,7 @@ def run(
             len(existing),
             to_add,
             args.batch_size,
+            bq_snapshot_count=bq_snapshot,
         ),
         file=out,
     )
@@ -274,6 +373,12 @@ def run(
       'log': args.log_csv,
   }, indent=2), file=out)
   return 0
+
+
+def _bigquery_client(project_id: str) -> Any:
+  from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
+
+  return bigquery.Client(project=project_id)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -297,6 +402,23 @@ def build_parser() -> argparse.ArgumentParser:
   parser.add_argument(
       '--project',
       default=os.environ.get('GOOGLE_CLOUD_PROJECT', ''),
+  )
+  parser.add_argument(
+      '--key-file',
+      default='',
+      help='Local service account JSON. When set, Secret Manager is not used.',
+  )
+  parser.add_argument(
+      '--bq-check',
+      action='store_true',
+      help=(
+          'Dry-run only. Warn when dv360_exclusions negative channel count'
+          ' differs from the live list.'
+      ),
+  )
+  parser.add_argument(
+      '--bq-dataset',
+      default=os.environ.get('VID_EXCL_BIGQUERY_DATASET', ''),
   )
   return parser
 

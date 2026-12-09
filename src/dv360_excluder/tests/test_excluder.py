@@ -172,6 +172,91 @@ def test_rollback_deletes_only_logged_ids():
   del handle
 
 
+def test_build_service_uses_live_discovery_and_local_key(monkeypatch, tmp_path):
+  key_path = tmp_path / 'sa.json'
+  key_path.write_text(json.dumps({
+      'type': 'service_account',
+      'client_email': 'sa@example.iam.gserviceaccount.com',
+      'private_key': 'DO-NOT-LOG-THIS-KEY',
+      'token_uri': 'https://oauth2.googleapis.com/token',
+  }), encoding='utf-8')
+  built = {}
+
+  def fake_build(*args, **kwargs):
+    built['args'] = args
+    built['kwargs'] = kwargs
+    return mock.Mock()
+
+  monkeypatch.setattr(
+      'google.oauth2.service_account.Credentials.from_service_account_info',
+      lambda info, scopes=None: mock.Mock(),
+  )
+  import googleapiclient.discovery
+  monkeypatch.setattr(googleapiclient.discovery, 'build', fake_build)
+  from dv360_excluder.__main__ import build_service
+  build_service('unused-secret', 'p', key_file=str(key_path))
+  assert built['args'][:2] == ('displayvideo', 'v5')
+  assert built['kwargs']['static_discovery'] is False
+  assert built['kwargs']['cache_discovery'] is False
+
+
+def test_bq_check_warns_when_snapshot_differs_from_live_list():
+  service = mock.Mock()
+  service.advertisers.return_value.targetingTypes.return_value.assignedTargetingOptions.return_value.list.return_value.execute.return_value = {
+      'assignedTargetingOptions': [_option(_OLD, '11')],
+  }
+  args = Namespace(
+      advertiser='6791933647',
+      csv_file=io.StringIO('channel_id\n' + _NEW + '\n'),
+      batch_size=100,
+      apply=False,
+      dry_run=True,
+      log_csv='',
+      rollback='',
+      secret_id='dv360-3gen-automations',
+      project='p',
+      key_file='',
+      bq_check=True,
+      bq_dataset='video_exclusion_toolbox_dv360',
+  )
+  out = io.StringIO()
+  with mock.patch(
+      'dv360_excluder.__main__._bigquery_client',
+      return_value=mock.Mock(),
+  ), mock.patch(
+      'dv360_excluder.__main__.snapshot_negative_channel_count',
+      return_value=404,
+  ) as snapshot:
+    assert run(args, service=service, stdout=out) == 0
+  snapshot.assert_called_once()
+  report = json.loads(out.getvalue())
+  assert report['bq_snapshot_negative_channels'] == 404
+  assert report['existing_negative_channels'] == 1
+  assert '404' in report['bq_check_warning']
+  assert '1' in report['bq_check_warning']
+  service.advertisers.return_value.editAssignedTargetingOptions.assert_not_called()
+
+
+def test_snapshot_query_counts_negative_youtube_channels():
+  from dv360_excluder.__main__ import format_dry_run
+  from dv360_excluder.__main__ import snapshot_negative_channel_count
+
+  client = mock.Mock()
+  job = mock.Mock()
+  row = mock.Mock()
+  row.n = 404
+  job.result.return_value = [row]
+  client.query.return_value = job
+  assert snapshot_negative_channel_count(
+      client, 'my-project', 'video_exclusion_toolbox_dv360', '6791933647'
+  ) == 404
+  sql = client.query.call_args[0][0]
+  assert 'dv360_exclusions' in sql
+  assert "exclusion_type = 'YOUTUBE_CHANNEL'" in sql
+  matched = format_dry_run('6791933647', [], [], 404, [], 100, 404)
+  assert 'bq_check_warning' not in matched
+
+
 def test_apply_channels_records_returned_ids(tmp_path):
   service = mock.Mock()
   service.advertisers.return_value.editAssignedTargetingOptions.return_value.execute.return_value = {
