@@ -1,0 +1,28 @@
+[
+  {
+    "name": "advertiser_id",
+    "type": "STRING",
+    "mode": "REQUIRED"
+  },
+  {
+    "name": "channel_id",
+    "type": "STRING",
+    "mode": "REQUIRED"
+  },
+  {
+    "name": "assigned_targeting_option_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "snapshot_time",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "When this snapshot of the live negative list was stored."
+  }
+]

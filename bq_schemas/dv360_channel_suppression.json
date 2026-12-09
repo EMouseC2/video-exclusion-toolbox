@@ -1,0 +1,32 @@
+[
+  {
+    "name": "advertiser_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Null means the hold applies to every advertiser (monthly exemption). A value is one advertiser's manual delete."
+  },
+  {
+    "name": "channel_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "YouTube channel id that must not be added again."
+  },
+  {
+    "name": "reason",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "monthly_exempt (common) or manual_delete (one advertiser)."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Run that recorded the suppression."
+  },
+  {
+    "name": "created_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "When the suppression was recorded."
+  }
+]

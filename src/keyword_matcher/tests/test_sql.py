@@ -92,6 +92,12 @@ def test_channel_statement_matches_on_description():
   assert "STRUCT('description' AS modality" in statement
 
 
+def test_statements_skip_blank_entity_ids():
+  """Rows with no id are not detections and must not break the matcher."""
+  assert "TRIM(video_id) != ''" in _video_staging()
+  assert "TRIM(channel_id) != ''" in _channel_staging()
+
+
 def test_statements_deduplicate_the_corpus():
   assert 'QUALIFY ROW_NUMBER() OVER (' in _video_staging()
   assert 'PARTITION BY video_id ORDER BY datetime_updated DESC' in (

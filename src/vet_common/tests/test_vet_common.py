@@ -35,10 +35,13 @@ from vet_common.dates import get_lookback_date_range
 from vet_common.events import parse_pubsub_cloudevent
 from vet_common.gads import DEFAULT_GOOGLE_ADS_API_VERSION
 from vet_common.gads import get_google_ads_client_version
+from vet_common.ids import entity_id_from_message
+from vet_common.ids import resolve_source_id_column
 from vet_common.ids import sanitize_gads_id
 from vet_common.logging import get_service_logger
 from vet_common.logging import PipelineTelemetryContext
 from vet_common.pubsub import publish_batch
+from vet_common.youtube import youtube_api_key
 
 
 class MockCloudEvent:
@@ -66,6 +69,47 @@ def test_sanitize_gads_id_various_formats_returns_sanitized_string(
 ):
   """Test sanitizing Google Ads customer and login IDs."""
   assert sanitize_gads_id(raw_id) == expected
+
+
+def test_resolve_source_id_column_defaults_to_customer_id(monkeypatch):
+  monkeypatch.delenv('VET_SOURCE_ID_COLUMN', raising=False)
+  assert resolve_source_id_column() == 'customer_id'
+  assert resolve_source_id_column('advertiser_id') == 'advertiser_id'
+
+
+def test_resolve_source_id_column_rejects_sql(monkeypatch):
+  monkeypatch.setenv('VET_SOURCE_ID_COLUMN', 'customer_id; DROP TABLE t')
+  with pytest.raises(ValueError):
+    resolve_source_id_column()
+
+
+def test_youtube_api_key_from_secret_is_not_logged(caplog):
+  secret = 'ya29-not-a-real-youtube-api-key'
+  client = mock.Mock()
+  client.access_secret_version.return_value.payload.data = secret.encode('utf-8')
+  with caplog.at_level(logging.DEBUG):
+    loaded = youtube_api_key(
+        raw_key='',
+        secret_id='youtube-data-api-key',
+        project_id='example-project',
+        secret_client=client,
+    )
+  assert loaded == secret
+  assert secret not in caplog.text
+  client.access_secret_version.assert_called_once_with(
+      name='projects/example-project/secrets/youtube-data-api-key/versions/latest'
+  )
+
+
+def test_youtube_api_key_absent_uses_adc_path():
+  assert youtube_api_key(raw_key='', secret_id='') == ''
+
+
+def test_entity_id_from_message_keeps_ads_customer_id_first():
+  payload = {'customer_id': '123', 'advertiser_id': '999'}
+  assert entity_id_from_message(payload, 'customer_id') == '123'
+  assert entity_id_from_message(payload, 'advertiser_id') == '999'
+  assert entity_id_from_message({'advertiser_id': '999'}, 'customer_id') == '999'
 
 
 def test_get_service_logger_local_test_returns_service_named_logger():
@@ -120,6 +164,24 @@ def test_parse_pubsub_cloudevent_valid_payload_returns_dict():
   }
   result = parse_pubsub_cloudevent(event, schema=schema)
   assert result == payload
+
+
+def test_backfill_country_quota_is_one_unit_per_fifty_ids():
+  import importlib.util
+  import pathlib
+  path = (
+      pathlib.Path(__file__).resolve().parents[3]
+      / 'scripts'
+      / 'backfill_channel_country.py'
+  )
+  spec = importlib.util.spec_from_file_location('backfill_channel_country', path)
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  assert module.quota_units(0) == 0
+  assert module.quota_units(1) == 1
+  assert module.quota_units(50) == 1
+  assert module.quota_units(51) == 2
+  assert module.quota_units(107000) == 2140
 
 
 def test_parse_pubsub_cloudevent_schema_violation_returns_none():

@@ -1,0 +1,97 @@
+[
+  {
+    "name": "channel_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "YouTube channel id."
+  },
+  {
+    "name": "uploads_playlist_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Uploads playlist used for the sample."
+  },
+  {
+    "name": "sampled_videos",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "Uploads in the sample, usually the latest 50 with a parsed duration."
+  },
+  {
+    "name": "shorts_count",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "Sampled videos classified as Short."
+  },
+  {
+    "name": "shorts_ratio",
+    "type": "FLOAT64",
+    "mode": "NULLABLE",
+    "description": "shorts_count / sampled_videos."
+  },
+  {
+    "name": "channel_video_type",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Short, Video, or Hibrit."
+  },
+  {
+    "name": "duration_fallback_count",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "Videos whose /shorts URL check failed and used the duration heuristic."
+  },
+  {
+    "name": "shorts_url_count",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "Videos classified from the unofficial /shorts URL."
+  },
+  {
+    "name": "duration_count",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "Videos longer than the short threshold. No URL check."
+  },
+  {
+    "name": "fallback_share",
+    "type": "FLOAT64",
+    "mode": "NULLABLE",
+    "description": "duration_fallback_count / sampled_videos."
+  },
+  {
+    "name": "datetime_updated",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "When this sample was taken. Refreshed at most weekly."
+  },
+  {
+    "name": "samples",
+    "type": "RECORD",
+    "mode": "REPEATED",
+    "description": "Per-video short detection for the sample.",
+    "fields": [
+      {
+        "name": "video_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "duration_seconds",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "is_short",
+        "type": "BOOL",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "short_detection",
+        "type": "STRING",
+        "mode": "NULLABLE",
+        "description": "shorts_url, duration, or duration_fallback."
+      }
+    ]
+  }
+]

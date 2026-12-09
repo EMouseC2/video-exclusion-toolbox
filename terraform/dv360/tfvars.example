@@ -1,0 +1,42 @@
+# Copy to terraform.tfvars. Do not commit terraform.tfvars.
+
+project_id             = "YOUR_PROJECT"
+region                 = "europe-west2"
+bq_dataset             = "video_exclusion_toolbox_dv360"
+config_sheet_id        = ""
+dv360_sa_key_secret_id = "dv360-sa-key"
+# Report, classification, and writes. Order is the Slack order.
+# Display names are read from the DV360 API. Partner 6791244716.
+dv360_advertiser_ids       = "6791933647,6791913770,6792170618,6791937547"
+dv360_write_advertiser_ids = "6791933647,6791913770,6792170618,6791937547"
+# Writer jobs stay paused until this is set false on purpose.
+exclusion_writer_paused    = true
+# Summaries stay in BigQuery daily_summary until this is true and the secret has a version.
+slack_enabled              = false
+dv360_lookback_days    = 7
+dv360_channel_query_id = "1830460863"
+dv360_video_query_id   = "1830461518"
+dv360_run_query        = true
+scheduler_timezone     = "Europe/Istanbul"
+scheduler_paused       = false
+
+# Per fetcher, not a shared budget. The channel fetcher and the video fetcher
+# each may spend this many YouTube Data API units in one run. 4000 each is
+# 8000 combined, under the default 10,000 unit/day project quota.
+youtube_daily_quota_units           = 4000
+youtube_min_daily_impressions       = 10000
+youtube_video_min_daily_impressions = 10000
+youtube_api_key_secret_id           = "youtube-data-api-key"
+
+# Channel-only mode. The video fetcher is not deployed, and the keyword
+# matcher does not score an empty video table (that used to return HTTP 500).
+# youtube_video_enabled = false
+# keyword_entity_types  = ["channel"]
+
+# Manual holds. Ids or exact titles. made_for_kids still stays a candidate.
+# channel_allowlist = ["UCxxxxxxxxxxxxxxxxxxxxxx", "Yargı"]
+# gemini_model      = "gemini-3.5-flash"
+# gemini_location   = "europe-west2"
+# shorts_max_seconds = 180
+# shorts_ratio_short = 0.7
+# shorts_ratio_video = 0.3

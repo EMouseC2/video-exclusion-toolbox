@@ -1,0 +1,68 @@
+[
+  {
+    "name": "advertiser_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "DV360 advertiser ID the Bid Manager report was filtered to."
+  },
+  {
+    "name": "currency",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Advertiser currency code from FILTER_ADVERTISER_CURRENCY, for example TRY. Revenue is in this currency, not micros."
+  },
+  {
+    "name": "channel_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "YouTube channel id extracted from the placement URL. Empty when the row is unattributed."
+  },
+  {
+    "name": "channel_url",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Placement (All YouTube Channels) cell, typically www.youtube.com/channel/UC...."
+  },
+  {
+    "name": "channel_name",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Placement Name (All YouTube Channels) from the Bid Manager report."
+  },
+  {
+    "name": "impressions",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "METRIC_IMPRESSIONS."
+  },
+  {
+    "name": "clicks",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "METRIC_CLICKS."
+  },
+  {
+    "name": "revenue",
+    "type": "FLOAT64",
+    "mode": "NULLABLE",
+    "description": "METRIC_REVENUE_ADVERTISER in advertiser currency. Not cost_micros."
+  },
+  {
+    "name": "views",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "METRIC_TRUEVIEW_VIEWS."
+  },
+  {
+    "name": "unattributed",
+    "type": "BOOL",
+    "mode": "NULLABLE",
+    "description": "True when the placement is an aggregate such as youtube.com or has no channel id. The row is kept."
+  },
+  {
+    "name": "datetime_updated",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "When this snapshot was loaded. The table is partitioned on this field."
+  }
+]

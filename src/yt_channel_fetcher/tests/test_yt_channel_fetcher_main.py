@@ -41,6 +41,128 @@ class MockCloudEvent:
     return self._attributes[key]
 
 
+def test_status_part_stores_made_for_kids_and_uploads_playlist(monkeypatch):
+  monkeypatch.setenv('VET_STORE_CHANNEL_STATUS', 'true')
+  mock_youtube = mock.MagicMock()
+  mock_request = mock.MagicMock()
+  mock_youtube.channels().list.return_value = mock_request
+  mock_request.execute.return_value = {
+      'items': [{
+          'id': 'UC_kids',
+          'snippet': {'title': 'Kids', 'description': '', 'country': 'TR'},
+          'statistics': {'viewCount': '1', 'videoCount': '2', 'subscriberCount': '3'},
+          'topicDetails': {'topicCategories': []},
+          'status': {'madeForKids': True},
+          'contentDetails': {'relatedPlaylists': {'uploads': 'UU_kids'}},
+      }]
+  }
+  records = main.fetch_channel_metadata_from_youtube(
+      youtube_service=mock_youtube,
+      channel_ids=['UC_kids', 'UC_missing'],
+      now_iso='2026-12-08T00:00:00+00:00',
+  )
+  part = mock_youtube.channels().list.call_args.kwargs['part']
+  assert 'status' in part
+  assert 'contentDetails' in part
+  by_id = {record['channel_id']: record for record in records}
+  assert by_id['UC_kids']['made_for_kids'] is True
+  assert by_id['UC_kids']['uploads_playlist_id'] == 'UU_kids'
+  assert by_id['UC_missing']['made_for_kids'] is False
+  assert 'brandingSettings' in part
+
+
+def test_empty_country_with_hindi_is_a_language_signal(monkeypatch):
+  monkeypatch.setenv('VET_STORE_CHANNEL_STATUS', 'true')
+  mock_youtube = mock.MagicMock()
+  mock_request = mock.MagicMock()
+  mock_youtube.channels().list.return_value = mock_request
+  mock_request.execute.return_value = {
+      'items': [{
+          'id': 'UC_hi',
+          'snippet': {
+              'title': 'नमस्ते',
+              'description': '',
+              'defaultLanguage': 'hi',
+          },
+          'statistics': {},
+          'brandingSettings': {'channel': {}},
+      }]
+  }
+  records = main.fetch_channel_metadata_from_youtube(
+      youtube_service=mock_youtube,
+      channel_ids=['UC_hi'],
+      now_iso='2026-12-08T00:00:00+00:00',
+  )
+  assert records[0]['country'] == ''
+  assert records[0]['default_language'] == 'hi'
+  assert records[0]['country_source'] == 'language'
+
+
+def test_refresh_country_selects_rows_without_a_source():
+  mock_client = mock.MagicMock()
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  row = mock.MagicMock()
+  row.channel_id = 'UC_old'
+  mock_query_job.result.return_value = [row]
+  ids = main.get_channels_missing_country(
+      bq_client=mock_client,
+      project_id='test-project',
+      dataset_id='test_dataset',
+      target_table='youtube_channel',
+      max_units=10,
+  )
+  assert ids == ['UC_old']
+  query = mock_client.query.call_args[0][0]
+  assert 'country_source IS NULL' in query
+  assert 'LIMIT @max_ids' in query
+
+
+def test_missing_status_stays_null_for_backfill(monkeypatch):
+  monkeypatch.setenv('VET_STORE_CHANNEL_STATUS', 'true')
+  mock_youtube = mock.MagicMock()
+  mock_request = mock.MagicMock()
+  mock_youtube.channels().list.return_value = mock_request
+  mock_request.execute.return_value = {
+      'items': [{
+          'id': 'UC_plain',
+          'snippet': {'title': 'Plain'},
+          'statistics': {},
+      }]
+  }
+  records = main.fetch_channel_metadata_from_youtube(
+      youtube_service=mock_youtube,
+      channel_ids=['UC_plain'],
+      now_iso='2026-12-08T00:00:00+00:00',
+  )
+  assert records[0]['made_for_kids'] is None
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_refresh_status_selects_rows_without_made_for_kids(mock_bq_client_cls):
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  row = mock.MagicMock()
+  row.channel_id = 'UC_old'
+  mock_query_job.result.return_value = [row]
+  ids = main.get_channels_missing_made_for_kids(
+      bq_client=mock_client,
+      project_id='test-project',
+      dataset_id='test_dataset',
+      source_table='dv360_report_channel',
+      target_table='youtube_channel',
+      date_partition='all',
+      max_units=10,
+  )
+  assert ids == ['UC_old']
+  query = mock_client.query.call_args[0][0]
+  assert 'made_for_kids IS NULL' in query
+  assert 'SAFE_DIVIDE' not in query
+  assert 'LIMIT @max_ids' in query
+
+
 def test_chunk_list():
   """Tests chunking of lists."""
   items = list(range(125))
@@ -392,6 +514,9 @@ def test_main_cloudevent_valid_payload_returns_200(mock_run):
       customer_id='1234567890',
       run_id='run-123',
       telemetry=mock.ANY,
+      lookback_days=None,
+      refresh_status=False,
+      refresh_country=False,
   )
 
 
@@ -440,3 +565,178 @@ def test_main_cloudevent_runtime_error_returns_500(mock_run):
   res, status = main.main(event)
   assert status == 500
   assert 'Internal Server Error' in res
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_get_unprocessed_channel_ids_advertiser_column(mock_bq_client_cls):
+  """DV360 source tables filter on advertiser_id instead of customer_id."""
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  mock_query_job.result.return_value = []
+
+  main.get_unprocessed_channel_ids(
+      bq_client=mock_client,
+      project_id='test-project',
+      dataset_id='video_exclusion_toolbox_dv360',
+      source_table='dv360_report_channel',
+      target_table='youtube_channel',
+      date_partition='2026-01-15',
+      customer_id='6791933647',
+      id_column='advertiser_id',
+  )
+  query_arg = mock_client.query.call_args[0][0]
+  assert 'dv360_report_channel' in query_arg
+  assert 'advertiser_id = @advertiser_id' in query_arg
+  assert 'customer_id = @customer_id' not in query_arg
+
+
+@mock.patch.object(main, 'publish_batch', autospec=True)
+@mock.patch.object(main, 'KEYWORD_MATCH_TOPIC', 'vet-dv360-keyword-match')
+@mock.patch.object(main, 'upsert_ndjson_to_bq')
+@mock.patch.object(main, 'fetch_channel_metadata_from_youtube')
+@mock.patch.object(main, '_build_youtube_service')
+@mock.patch.object(main, 'get_unprocessed_channel_ids')
+@mock.patch.object(main.bigquery, 'Client')
+def test_run_publishes_keyword_match_after_metadata(
+    mock_bq_client_cls,
+    mock_get_unprocessed,
+    mock_build_yt,
+    mock_fetch_yt,
+    mock_upsert_bq,
+    mock_publish_batch,
+):
+  """DV360 sets VET_KEYWORD_MATCH_TOPIC so new metadata refreshes the candidate list."""
+  del mock_bq_client_cls, mock_build_yt, mock_upsert_bq
+  mock_get_unprocessed.return_value = ['UC_channel_1']
+  mock_fetch_yt.return_value = [{
+      'channel_id': 'UC_channel_1',
+      'title': 'Example',
+      'datetime_updated': '2026-01-15T00:00:00Z',
+  }]
+  main.run(date_partition='2026-01-15', customer_id='6791933647')
+  mock_publish_batch.assert_called_once()
+  assert mock_publish_batch.call_args.kwargs['topic_id'] == (
+      'vet-dv360-keyword-match'
+  )
+  assert mock_publish_batch.call_args.kwargs['messages'] == [
+      {'ack_keyword_set_change': False}
+  ]
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_channel_ids_require_daily_impression_threshold(mock_bq_client_cls):
+  """70_000 impressions over 7 days is 10_000 per day and is included."""
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  mock_query_job.result.return_value = []
+
+  main.get_unprocessed_channel_ids(
+      bq_client=mock_client,
+      project_id='p',
+      dataset_id='video_exclusion_toolbox_dv360',
+      source_table='dv360_report_channel',
+      target_table='youtube_channel',
+      customer_id='6791933647',
+      id_column='advertiser_id',
+      lookback_days=7,
+      min_daily_impressions=10000,
+      max_units=8000,
+  )
+  query = mock_client.query.call_args[0][0]
+  assert 'ORDER BY impressions DESC' in query
+  assert 'SAFE_DIVIDE(impressions, @lookback_days) >= @min_daily_impressions' in query
+  assert "TRIM(channel_id) != \"\"" in query
+  params = {
+      param.name: param.value
+      for param in mock_client.query.call_args.kwargs['job_config'].query_parameters
+  }
+  assert params['lookback_days'] == 7
+  assert params['min_daily_impressions'] == 10000
+  assert params['max_ids'] == 8000 * 50
+
+
+def test_fetch_flushes_each_chunk_and_stops_on_quota():
+  calls = {'n': 0}
+  flushed = []
+
+  class _Request:
+    def __init__(self, ids):
+      self._ids = ids
+
+    def execute(self, num_retries=0):
+      del num_retries
+      calls['n'] += 1
+      if calls['n'] == 2:
+        error = googleapiclient_errors.HttpError(
+            mock.Mock(status=403),
+            b'{"error":{"errors":[{"reason":"quotaExceeded"}]}}',
+        )
+        raise error
+      return {
+          'items': [{
+              'id': item_id,
+              'snippet': {'title': item_id},
+              'statistics': {},
+          } for item_id in self._ids]
+      }
+
+  class _Channels:
+    def list(self, **kwargs):
+      return _Request(kwargs['id'].split(','))
+
+  class _Service:
+    def channels(self):
+      return _Channels()
+
+  ids = [f'UC{i:022d}' for i in range(60)]
+  with pytest.raises(main.YouTubeQuotaExceeded) as raised:
+    main.fetch_channel_metadata_from_youtube(
+        youtube_service=_Service(),
+        channel_ids=ids,
+        now_iso='2026-01-15T00:00:00+00:00',
+        flush_callback=flushed.append,
+        flush_every_chunks=1,
+        max_units=10,
+    )
+  assert len(flushed) == 1
+  assert len(flushed[0]) == 50
+  assert raised.value.written == 50
+
+
+def test_get_unprocessed_channel_ids_rejects_unsafe_column():
+  with pytest.raises(ValueError):
+    main.get_unprocessed_channel_ids(
+        bq_client=mock.MagicMock(),
+        project_id='test-project',
+        dataset_id='test_dataset',
+        source_table='dv360_report_channel',
+        target_table='youtube_channel',
+        customer_id='1',
+        id_column='advertiser_id; drop table t',
+    )
+
+
+def test_channel_ndjson_keeps_emoji_and_styled_letters(monkeypatch):
+  captured = {}
+
+  def _capture(**kwargs):
+    kwargs['ndjson_buffer'].seek(0)
+    captured['raw'] = kwargs['ndjson_buffer'].read()
+
+  monkeypatch.setattr(main, 'upsert_ndjson_to_bq', _capture)
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  main._upsert_channel_records(
+      mock.Mock(),
+      [{'channel_id': 'UC1', 'title': '🤣 𝓪'}],
+      None,
+  )
+  text = captured['raw'].decode('utf-8')
+  assert '🤣' in text
+  assert '𝓪' in text
+  assert '\\ud83e' not in text
+  assert '\\ud835' not in text

@@ -316,6 +316,24 @@ def test_build_youtube_service_requests_readonly_scope(
   assert service is mock_build.return_value
 
 
+@mock.patch.object(main.discovery, 'build')
+@mock.patch.object(main.google.auth, 'default')
+def test_build_youtube_service_uses_api_key_without_adc(
+    mock_auth_default, mock_build, monkeypatch
+):
+  """An API key skips ADC. Service accounts cannot call the YouTube Data API."""
+  monkeypatch.setenv('YOUTUBE_API_KEY', 'not-a-real-youtube-key')
+  monkeypatch.delenv('YOUTUBE_API_KEY_SECRET', raising=False)
+  main._build_youtube_service()  # pylint: disable=protected-access
+  mock_auth_default.assert_not_called()
+  mock_build.assert_called_once_with(
+      'youtube',
+      'v3',
+      developerKey='not-a-real-youtube-key',
+      cache_discovery=False,
+  )
+
+
 def test_fetch_video_metadata_from_youtube_handles_null_statistics():
   """Tests graceful fallback when statistics or contentDetails are null."""
   mock_youtube = mock.MagicMock()
@@ -545,6 +563,7 @@ def test_main_cloudevent_valid_payload_returns_200(mock_run):
       customer_id='1234567890',
       run_id='run-vid-123',
       telemetry=mock.ANY,
+      lookback_days=None,
   )
 
 
@@ -593,3 +612,82 @@ def test_main_cloudevent_runtime_error_returns_500(mock_run):
   res, status = main.main(event)
   assert status == 500
   assert 'Internal Server Error' in res
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_video_ids_use_their_own_daily_impression_threshold(mock_bq_client_cls):
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  mock_query_job.result.return_value = []
+
+  main.get_unprocessed_video_ids(
+      bq_client=mock_client,
+      project_id='p',
+      dataset_id='video_exclusion_toolbox_dv360',
+      source_table='dv360_report_video',
+      target_table='youtube_video',
+      id_column='advertiser_id',
+      lookback_days=7,
+      min_daily_impressions=10000,
+      max_units=1,
+  )
+  query = mock_client.query.call_args[0][0]
+  assert 'ORDER BY impressions DESC' in query
+  assert 'SAFE_DIVIDE(impressions, @lookback_days) >= @min_daily_impressions' in query
+  assert "TRIM(video_id) != \"\"" in query
+  params = {
+      param.name: param.value
+      for param in mock_client.query.call_args.kwargs['job_config'].query_parameters
+  }
+  assert params['min_daily_impressions'] == 10000
+  assert params['lookback_days'] == 7
+  assert params['max_ids'] == 50
+
+
+@mock.patch.object(main.bigquery, 'Client')
+def test_get_unprocessed_video_ids_advertiser_column(mock_bq_client_cls):
+  """DV360 source tables filter on advertiser_id instead of customer_id."""
+  mock_client = mock.MagicMock()
+  mock_bq_client_cls.return_value = mock_client
+  mock_query_job = mock.MagicMock()
+  mock_client.query.return_value = mock_query_job
+  mock_query_job.result.return_value = []
+
+  main.get_unprocessed_video_ids(
+      bq_client=mock_client,
+      project_id='test-project',
+      dataset_id='video_exclusion_toolbox_dv360',
+      source_table='dv360_report_video',
+      target_table='youtube_video',
+      date_partition='2026-01-15',
+      customer_id='6791933647',
+      id_column='advertiser_id',
+  )
+  query_arg = mock_client.query.call_args[0][0]
+  assert 'dv360_report_video' in query_arg
+  assert 'advertiser_id = @advertiser_id' in query_arg
+  assert 'customer_id = @customer_id' not in query_arg
+
+
+def test_video_ndjson_keeps_emoji_and_styled_letters(monkeypatch):
+  captured = {}
+
+  def _capture(**kwargs):
+    kwargs['ndjson_buffer'].seek(0)
+    captured['raw'] = kwargs['ndjson_buffer'].read()
+
+  monkeypatch.setattr(main, 'upsert_ndjson_to_bq', _capture)
+  monkeypatch.setattr(main, 'GOOGLE_CLOUD_PROJECT', 'p')
+  monkeypatch.setattr(main, 'BIGQUERY_DATASET', 'd')
+  main._upsert_video_records(
+      mock.Mock(),
+      [{'video_id': 'abcdefghijk', 'title': '🤣 𝓪'}],
+      None,
+  )
+  text = captured['raw'].decode('utf-8')
+  assert '🤣' in text
+  assert '𝓪' in text
+  assert '\\ud83e' not in text
+  assert '\\ud835' not in text
